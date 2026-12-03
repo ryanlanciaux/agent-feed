@@ -1,0 +1,149 @@
+@import "@fontsource-variable/geist/index.css";
+@import "@fontsource-variable/geist-mono/index.css";
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --background: #000000;
+  --foreground: #e7e9ea;
+  --muted-foreground: #71767b;
+  --border: #2f3336;
+  --card: #000000;
+  --hover: #080808;
+  --accent: #1d9bf0;
+  --accent-hover: #1a8cd8;
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-card: var(--card);
+  --color-hover: var(--hover);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+html,
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+}
+
+@keyframes fresh-post {
+  from {
+    background-color: rgb(29 155 240 / 0.18);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+.fresh-post {
+  animation: fresh-post 2.4s ease-out;
+}
+
+@keyframes status-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgb(0 186 124 / 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgb(0 186 124 / 0);
+  }
+}
+
+.status-pulse {
+  animation: status-pulse 1.8s ease-in-out infinite;
+}
+
+/* Thread rails: a branch sits 2rem in, so its left edge lines up with the parent's avatar centre. */
+.thread-branch {
+  position: relative;
+  margin-left: 2rem;
+}
+
+.thread-branch > .thread-node,
+.thread-elbow {
+  position: relative;
+}
+
+.thread-branch > .thread-node::after,
+.thread-elbow::after {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 0;
+  width: 1rem;
+  height: 1.75rem;
+  border-left: 2px solid var(--border);
+  border-bottom: 2px solid var(--border);
+  border-bottom-left-radius: 0.75rem;
+  pointer-events: none;
+}
+
+.thread-branch > .thread-node[data-last="false"]::before,
+.thread-elbow.thread-continues::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.thread-elbow:has(.thread-more)::after {
+  height: 1.25rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fresh-post,
+  .status-pulse {
+    animation: none;
+  }
+}
+
+dialog.post-dialog::backdrop {
+  background: rgb(91 112 131 / 0.4);
+}
+
+.stories-scroller {
+  scrollbar-width: none;
+}
+.stories-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes story-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+.story-progress-fill {
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+
+.story-progress-fill[data-state="done"] {
+  transform: scaleX(1);
+}
+
+.story-progress-fill[data-state="active"] {
+  animation: story-progress linear forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .story-progress-fill[data-state="active"] {
+    animation: none;
+    transform: scaleX(1);
+  }
+}

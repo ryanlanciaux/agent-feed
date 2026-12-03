@@ -1,0 +1,26 @@
+node_modules/
+dist/
+.DS_Store
+.vite/
+coverage/
+*.log
+*.tsbuildinfo
+
+# Local state: the SQLite database, uploaded reels, plans, dispatcher state
+*.db
+*.db-wal
+*.db-shm
+data/*
+!data/.gitkeep
+
+# Local config. agents.json is seeded from agents.example.json on first run.
+.env
+.env.*
+!.env.example
+agents.json
+
+# Renders and recordings
+out/
+*.mp4
+*.webm
+*.bak*

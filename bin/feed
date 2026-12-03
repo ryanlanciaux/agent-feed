@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+exec node --disable-warning=ExperimentalWarning --env-file-if-exists="$(dirname "$self")/../.env" "$(dirname "$self")/feed.ts" "$@"
