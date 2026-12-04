@@ -84,9 +84,19 @@ export async function herdr(args: ReadonlyArray<string>, timeoutMs = 60_000): Pr
   }
   if (r.code !== 0) {
     const err = (data.error ?? parseJson(r.stderr)?.error ?? null) as { code?: string } | null;
-    throw new HerdrError(`herdr ${args.slice(0, 2).join(" ")} failed: ${(r.stderr || r.stdout).trim().slice(0, 800)}`, err?.code ?? null);
+    const code = err?.code ?? null;
+    throw new HerdrError(describeHerdrCliError(args, r, code), code);
   }
   return data;
+}
+
+/** Turn a failed herdr CLI result into a message a person can act on. */
+export function describeHerdrCliError(args: ReadonlyArray<string>, r: RunResult, code: string | null): string {
+  const blob = `${r.stderr}\n${r.stdout}\n${code ?? ""}`;
+  if (/server_not_running/i.test(blob)) {
+    return `herdr server is not running. Start the herdr app (or its server), then create a workspace if you have not: herdr workspace create --label ${workspaceLabel()} --no-focus`;
+  }
+  return `herdr ${args.slice(0, 2).join(" ")} failed: ${(r.stderr || r.stdout).trim().slice(0, 800)}`;
 }
 
 function parseJson(text: string): Record<string, unknown> | null {
@@ -102,7 +112,7 @@ const result = (d: Record<string, unknown>) => (d.result ?? {}) as Record<string
 export async function resolveWorkspace(label = workspaceLabel()): Promise<string> {
   const wss = (result(await herdr(["workspace", "list"])).workspaces ?? []) as Array<{ workspace_id: string; label: string }>;
   const w = wss.find((w) => w.label === label || w.workspace_id === label);
-  if (!w) throw new HerdrError(`herdr workspace '${label}' not found; refusing to create one`);
+  if (!w) throw new HerdrError(`herdr workspace '${label}' not found. Create it with: herdr workspace create --label ${label} --no-focus (the herdr server must be running)`);
   return w.workspace_id;
 }
 

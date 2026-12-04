@@ -95,6 +95,7 @@ export function patchAgent(config: AgentsConfig, handle: string, patch: Record<s
   const picked = pickPatch(patch);
   const next: ConfiguredAgent = { ...current, ...picked };
   if ("runtime" in patch && !picked.runtime) delete (next as { runtime?: unknown }).runtime;
+  if ("cwd" in patch && !picked.cwd) delete (next as { cwd?: unknown }).cwd;
   const agents = config.agents.slice();
   if (next.handle !== handle) {
     if (agents.some((a) => a.handle === next.handle)) throw new HttpError(409, `handle '@${next.handle}' already exists`);

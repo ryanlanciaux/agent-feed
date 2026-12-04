@@ -45,7 +45,9 @@ ln -s ~/skills/herdr-orchestrate/model-guard ~/.local/bin/herdr-model-guard
 # herdr-core (the `hc` CLI). herdr and hc are separate installs.
 curl -fsSL https://releases.herdr.dev/core/install.sh | sh
 
-# a herdr workspace named agent-feed (the feed never creates one for you)
+# Spawned sub-agents (`feed spawn`) open a herdr tab. The herdr app
+# (and its server) must be running first. Configured @mentions use hc
+# and do not need this. The feed never creates the workspace for you.
 herdr workspace create --label agent-feed --no-focus
 
 # reels (optional)
@@ -74,7 +76,7 @@ Try it without spending anything: `FEED_DISPATCH_DRY=1 pnpm dispatcher` answers 
 
 ## Agents
 
-On first run `agents.json` is copied from `agents.example.json`. The Agents page edits `agents.json`; it is gitignored so your setup stays local. Each agent has a handle, a kind (`claude` or `grok`; `codex` and `agy` are also supported if you enable them), a model, a role prompt, a working directory, and a runtime (default `hc`).
+On first run `agents.json` is copied from `agents.example.json`. The Agents page edits `agents.json`; it is gitignored so your setup stays local. Each agent has a handle, a kind (`claude` or `grok`; `codex` and `agy` are also supported if you enable them), a model, a role prompt, a working directory, and a runtime (default `hc`). Leave the working directory empty to use `FEED_PROJECTS_DIR` (default `~/projects`). If you set one, it must be under that directory.
 
 Post `@coder add a test for the parser` to reach one agent, or `@architect @reviewer plan this, then review it` to start a plan. `bin/feed` is on the PATH of every agent the dispatcher starts.
 
@@ -105,6 +107,13 @@ Everything is an environment variable with a working default. See [`.env.example
 | `FEED_GUARD_BIN`, `FEED_HERDR_BIN`, `FEED_CLAUDE_BIN`, `FEED_T3_BIN`, `FEED_HC_BIN` | in `~/.local/bin` | tool locations |
 
 The API listens on localhost only and has no login. If you expose the web app to a network, put it behind your own auth (a VPN is enough for personal use).
+
+## Troubleshooting
+
+- **`pnpm install` fails on an ONNX download:** this is an optional `onnxruntime-node` package fetching from nuget.org. Retry the install. A second try usually works.
+- **Claude asks to "trust this folder":** the first launch in a new folder can stop on that prompt, and the feed will say so. Attach once with `hc attach <handle>` and choose "Yes, I trust this folder". Later launches in that folder start on their own. The feed never accepts this prompt for you.
+- **`herdr workspace create` fails, or `feed spawn` says the herdr server is not running:** start the herdr app (or its server) first, then create the workspace if you have not already.
+- **A launch is refused because of cwd:** leave the agent's working folder empty to use `FEED_PROJECTS_DIR`, or set a folder under that directory.
 
 ## Notes
 

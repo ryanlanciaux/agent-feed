@@ -134,3 +134,12 @@ test("buildRoster takes t3 agents' status from the owned registry", async () => 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("patchAgent clears cwd to inherit FEED_PROJECTS_DIR", () => {
+  const base: AgentsConfig = { maxConcurrent: 2, agents: [agent()] };
+  assert.equal(base.agents[0]!.cwd, "~/projects");
+  const cleared = patchAgent(base, "architect", { cwd: "" });
+  assert.equal(cleared.agents[0]!.cwd, undefined);
+  const set = patchAgent(cleared, "architect", { cwd: "~/code" });
+  assert.equal(set.agents[0]!.cwd, "~/code");
+});

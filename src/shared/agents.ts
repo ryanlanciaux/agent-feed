@@ -25,7 +25,7 @@ export const ConfiguredAgent = Schema.Struct({
   kind: AgentKind,
   model: Schema.String,
   role: Schema.String.check(Schema.isMinLength(1)),
-  cwd: Schema.String.check(Schema.isMinLength(1)),
+  cwd: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   enabled: Schema.Boolean,
   routable: Schema.Boolean,
   runtime: Schema.optionalKey(AgentRuntime),
@@ -70,9 +70,23 @@ export function validateAgentsConfig(config: AgentsConfig): string[] {
     seen.add(agent.handle);
     const modelIssue = modelOk(agent.kind, agent.model);
     if (modelIssue) issues.push(`@${agent.handle}: ${modelIssue}`);
-    if (!agent.cwd.trim()) issues.push(`@${agent.handle}: cwd is empty`);
   }
   return issues;
+}
+
+function omitBlankCwd(value: unknown): unknown {
+  if (!value || typeof value !== "object") return value;
+  const rec = value as { agents?: unknown };
+  if (!Array.isArray(rec.agents)) return value;
+  return {
+    ...rec,
+    agents: rec.agents.map((agent) => {
+      if (!agent || typeof agent !== "object") return agent;
+      const next = { ...(agent as Record<string, unknown>) };
+      if (typeof next.cwd === "string" && !next.cwd.trim()) delete next.cwd;
+      return next;
+    }),
+  };
 }
 
 export function parseAgentsConfig(input: unknown): AgentsConfig {
@@ -84,6 +98,7 @@ export function parseAgentsConfig(input: unknown): AgentsConfig {
       throw new AgentsConfigError(["agents config is not valid JSON"]);
     }
   }
+  value = omitBlankCwd(value);
   let config: AgentsConfig;
   try {
     config = Schema.decodeUnknownSync(AgentsConfig)(value);

@@ -124,4 +124,13 @@ test("checked-in agents.example.json parses and ships Claude and Grok only", () 
   assert.deepEqual([...kinds].sort(), ["claude", "grok"]);
   assert.ok(cfg.agents.some((a) => a.handle === "architect" && a.model === "opus"));
   assert.equal(cfg.maxConcurrent, 3);
+  assert.ok(cfg.agents.every((a) => a.cwd === undefined), "example agents should inherit FEED_PROJECTS_DIR");
+});
+
+test("parseAgentsConfig treats a missing or blank cwd as unset", () => {
+  const { cwd: _drop, ...noCwd } = sample.agents[0]!;
+  const parsed = parseAgentsConfig({ maxConcurrent: 3, agents: [noCwd] });
+  assert.equal(parsed.agents[0]!.cwd, undefined);
+  const blank = parseAgentsConfig({ maxConcurrent: 3, agents: [{ ...sample.agents[0]!, cwd: "   " }] });
+  assert.equal(blank.agents[0]!.cwd, undefined);
 });

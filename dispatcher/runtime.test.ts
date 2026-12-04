@@ -68,7 +68,7 @@ const fakeHc = (calls: StartRequest[]): AgentRuntime => ({
   async start(req) {
     calls.push(req);
     const now = new Date().toISOString();
-    const rec: OwnedAgent = { name: req.agent.handle, herdrName: req.agent.handle, paneId: "hc:1", tabId: req.agent.handle, workspaceId: "hc", parentId: req.parentId, model: "sonnet", cwd: req.agent.cwd, createdAt: now, lastActive: now, runtime: "hc" };
+    const rec: OwnedAgent = { name: req.agent.handle, herdrName: req.agent.handle, paneId: "hc:1", tabId: req.agent.handle, workspaceId: "hc", parentId: req.parentId, model: "sonnet", cwd: req.agent.cwd ?? "", createdAt: now, lastActive: now, runtime: "hc" };
     const all = loadOwned();
     all[rec.name] = rec;
     saveOwned(all);

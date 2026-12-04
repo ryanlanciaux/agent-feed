@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { createFeedApp, type FeedApp } from "../server/app.ts";
 import { FeedClient, type FeedPost } from "./client.ts";
 import { Dispatcher, decideRoute } from "./core.ts";
-import { loadOwned, saveOwned, spawnAgent, validateSpawn, type OwnedAgent } from "./herdr.ts";
+import { describeHerdrCliError, loadOwned, saveOwned, spawnAgent, validateSpawn, type OwnedAgent } from "./herdr.ts";
 
 let app: FeedApp;
 let client: FeedClient;
@@ -298,4 +298,17 @@ test("idle sweep keeps an agent when herdr errors instead of reporting not found
     process.env.FEED_HERDR_BIN = prev;
   }
   assert.deepEqual(Object.keys(loadOwned()), ["flaky"]);
+});
+
+test("describeHerdrCliError points at a stopped herdr server", () => {
+  const msg = describeHerdrCliError(
+    ["workspace", "list"],
+    { code: 1, stdout: "", stderr: "server_not_running at ~/.config/herdr/herdr.sock" },
+    "server_not_running",
+  );
+  assert.match(msg, /herdr server is not running/);
+  assert.match(msg, /herdr workspace create --label /);
+  const other = describeHerdrCliError(["tab", "create"], { code: 1, stdout: "", stderr: "boom" }, "busy");
+  assert.match(other, /herdr tab create failed: boom/);
+  assert.doesNotMatch(other, /herdr server is not running/);
 });

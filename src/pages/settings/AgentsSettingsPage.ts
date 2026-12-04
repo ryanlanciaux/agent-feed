@@ -17,7 +17,6 @@ const emptyDraft = (): ConfiguredAgent => ({
   kind: "claude",
   model: "sonnet",
   role: "",
-  cwd: "~/projects",
   enabled: true,
   routable: true,
 });
@@ -268,7 +267,7 @@ const AgentForm = (h: Html.H<SettingsMsg>, model: FormModel) =>
         ),
     ),
     Field(h, "Model (empty = CLI default for Codex and agy)", "model", model.draft.model),
-    Field(h, "Working folder", "cwd", model.draft.cwd),
+    Field(h, "Working folder (empty = FEED_PROJECTS_DIR)", "cwd", model.draft.cwd ?? ""),
     Field(h, "Role / system prompt", "role", model.draft.role, { textarea: true }),
     Toggle(h, "Enabled", "enabled", model.draft.enabled),
     Toggle(h, "Dispatcher may route to this agent", "routable", model.draft.routable),

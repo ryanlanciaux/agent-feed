@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { keysForStartupDialog, parseHcStatus } from "./hc.ts";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { blockedStartupReason, isTrustFolderPrompt, keysForStartupDialog, parseHcStatus, resolveAgentCwd } from "./hc.ts";
 
 test("parseHcStatus accepts a 7501 record or a plain word", () => {
   assert.equal(parseHcStatus("working"), "working");
@@ -43,4 +46,73 @@ Run this command?
 `;
   assert.deepEqual(keysForStartupDialog(screen), ["down", "enter"]);
   assert.equal(keysForStartupDialog("Run this command?\n/usr/bin/rm -rf /"), null);
+});
+
+
+const TRUST_SCREEN = `
+ Accessing workspace:
+
+ /tmp/demo-app
+
+ Quick safety check: Is this a project you created or one you trust?
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ Enter to confirm · Esc to cancel
+`;
+
+test("keysForStartupDialog does not auto-accept Claude folder trust", () => {
+  assert.equal(keysForStartupDialog(TRUST_SCREEN), null);
+  assert.equal(isTrustFolderPrompt(TRUST_SCREEN), true);
+  assert.equal(isTrustFolderPrompt("Hooks need review"), false);
+});
+
+test("blockedStartupReason tells you to trust the folder once", () => {
+  const reason = blockedStartupReason({
+    handle: "coder",
+    cwd: "/tmp/demo-app",
+    screen: TRUST_SCREEN,
+    userName: "developer",
+  });
+  assert.match(reason, /trust the folder \/tmp\/demo-app once/);
+  assert.match(reason, /hc attach coder/);
+  assert.match(reason, /Yes, I trust this folder/);
+  const other = blockedStartupReason({ handle: "coder", screen: "something else", userName: "developer" });
+  assert.match(other, /hc attach coder/);
+  assert.doesNotMatch(other, /trust the folder/);
+});
+
+test("resolveAgentCwd uses FEED_PROJECTS_DIR when cwd is missing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "af-cwd-"));
+  const root = join(dir, "projects");
+  mkdirSync(root);
+  mkdirSync(join(root, "repo"));
+  const prev = process.env.FEED_PROJECTS_DIR;
+  process.env.FEED_PROJECTS_DIR = root;
+  try {
+    assert.equal(resolveAgentCwd(undefined), resolve(root));
+    assert.equal(resolveAgentCwd(""), resolve(root));
+    assert.equal(resolveAgentCwd("   "), resolve(root));
+    assert.equal(resolveAgentCwd(join(root, "repo")), resolve(join(root, "repo")));
+    const outside = join(dir, "outside");
+    mkdirSync(outside);
+    assert.throws(() => resolveAgentCwd(outside), /REFUSED: cwd must be under/);
+  } finally {
+    if (prev === undefined) delete process.env.FEED_PROJECTS_DIR;
+    else process.env.FEED_PROJECTS_DIR = prev;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveAgentCwd explains a missing FEED_PROJECTS_DIR", () => {
+  const missing = join(tmpdir(), "af-cwd-missing-does-not-exist");
+  const prev = process.env.FEED_PROJECTS_DIR;
+  process.env.FEED_PROJECTS_DIR = missing;
+  try {
+    assert.throws(() => resolveAgentCwd(undefined), /FEED_PROJECTS_DIR does not exist/);
+  } finally {
+    if (prev === undefined) delete process.env.FEED_PROJECTS_DIR;
+    else process.env.FEED_PROJECTS_DIR = prev;
+  }
 });

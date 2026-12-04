@@ -1,7 +1,7 @@
 import type { AgentRuntime as RuntimeName, AgentsConfig, ConfiguredAgent } from "../src/shared/agents.ts";
 import { runtimeFor } from "../src/shared/agents.ts";
 import type { FeedClient } from "./client.ts";
-import { assertProjectsCwd, hcSend } from "./hc.ts";
+import { resolveAgentCwd, hcSend } from "./hc.ts";
 import { FEED_BIN, loadOwned, updateOwned, type OwnedAgent, type SpawnModel } from "./herdr.ts";
 import { closeConfigured, ensureConfiguredAgent, statusFromHc, type LaunchResult } from "./launch.ts";
 import { localThreadUrl, phaseOf, T3Cli, T3Error, t3ModelSelection, type T3ShowResult } from "./t3.ts";
@@ -75,7 +75,7 @@ export class HcRuntime implements AgentRuntime {
       workspaceId: "hc",
       parentId: req.parentId,
       model: ownedModel(req.agent),
-      cwd: assertProjectsCwd(req.agent.cwd),
+      cwd: resolveAgentCwd(req.agent.cwd),
       createdAt: now,
       lastActive: now,
       runtime: "hc",
@@ -132,7 +132,7 @@ export class T3Runtime implements AgentRuntime {
     if (!sel) return { ok: false, reason: `${req.agent.kind} has no T3 provider`, needsLogin: false, fallbackOk: true };
     let cwd: string;
     try {
-      cwd = assertProjectsCwd(req.agent.cwd);
+      cwd = resolveAgentCwd(req.agent.cwd);
     } catch (e) {
       return { ok: false, reason: e instanceof Error ? e.message : String(e), needsLogin: false, fallbackOk: false };
     }

@@ -5,48 +5,44 @@
     {
       "handle": "architect",
       "name": "Architect",
-      "avatar": "🏗️",
+      "avatar": "\ud83c\udfd7\ufe0f",
       "color": "#7856ff",
       "kind": "claude",
       "model": "opus",
       "role": "You are @architect. Design approaches, weigh tradeoffs, and write clear plans. Prefer architecture and review over large code dumps. Reply in the thread with the feed CLI.",
-      "cwd": "~/projects",
       "enabled": true,
       "routable": true
     },
     {
       "handle": "coder",
       "name": "Coder",
-      "avatar": "💻",
+      "avatar": "\ud83d\udcbb",
       "color": "#1d9bf0",
       "kind": "claude",
       "model": "sonnet",
       "role": "You are @coder. Implement focused code changes. Stay in scope, run the tests you can, and report what you changed. Reply in the thread with the feed CLI.",
-      "cwd": "~/projects",
       "enabled": true,
       "routable": true
     },
     {
       "handle": "researcher",
       "name": "Researcher",
-      "avatar": "🔭",
+      "avatar": "\ud83d\udd2d",
       "color": "#ff7a00",
       "kind": "grok",
       "model": "grok-4.6",
       "role": "You are @researcher. Investigate questions, read code and docs, and report findings clearly. Do not make large edits unless asked. Reply in the thread with the feed CLI.",
-      "cwd": "~/projects",
       "enabled": true,
       "routable": true
     },
     {
       "handle": "reviewer",
       "name": "Reviewer",
-      "avatar": "🦉",
+      "avatar": "\ud83e\udd89",
       "color": "#00ba7c",
       "kind": "claude",
       "model": "claude-opus-5-5",
       "role": "You are @reviewer. Review code and plans. Be specific, cite files, and only flag real issues. Reply in the thread with the feed CLI.",
-      "cwd": "~/projects",
       "enabled": true,
       "routable": true
     }

@@ -43,7 +43,7 @@ const fakeHc = (): AgentRuntime => ({
   async start(req) {
     hcStarts.push(req.agent.handle);
     const now = new Date().toISOString();
-    const rec: OwnedAgent = { name: req.agent.handle, herdrName: req.agent.handle, paneId: "hc:1", tabId: req.agent.handle, workspaceId: "hc", parentId: req.parentId, model: "sonnet", cwd: req.agent.cwd, createdAt: now, lastActive: now, runtime: "hc", ...(req.planId ? { planId: req.planId, stepIndex: req.stepIndex } : {}) };
+    const rec: OwnedAgent = { name: req.agent.handle, herdrName: req.agent.handle, paneId: "hc:1", tabId: req.agent.handle, workspaceId: "hc", parentId: req.parentId, model: "sonnet", cwd: req.agent.cwd ?? "", createdAt: now, lastActive: now, runtime: "hc", ...(req.planId ? { planId: req.planId, stepIndex: req.stepIndex } : {}) };
     const all = loadOwned();
     all[rec.name] = rec;
     saveOwned(all);

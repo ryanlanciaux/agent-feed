@@ -33,6 +33,32 @@ export function assertProjectsCwd(cwd: string): string {
   return resolved;
 }
 
+/** Missing or blank cwd uses FEED_PROJECTS_DIR (default ~/projects). */
+export function resolveAgentCwd(cwd: string | undefined): string {
+  const raw = (cwd ?? "").trim();
+  if (!raw) {
+    const root = projectsDir();
+    if (!existsSync(root) || !statSync(root).isDirectory()) {
+      throw new Error(`FEED_PROJECTS_DIR does not exist: ${root}. Create it, or set a working folder on the agent under that directory.`);
+    }
+    return assertProjectsCwd(root);
+  }
+  return assertProjectsCwd(raw);
+}
+
+/** Claude Code's first-run folder trust prompt. Never auto-accept it. */
+export function isTrustFolderPrompt(screen: string): boolean {
+  return /Yes, I trust this folder/i.test(screen);
+}
+
+export function blockedStartupReason(opts: { handle: string; cwd?: string; screen: string; userName: string }): string {
+  if (isTrustFolderPrompt(opts.screen)) {
+    const where = opts.cwd ? ` ${opts.cwd}` : "";
+    return `Claude is asking to trust the folder${where} once. Attach with: hc attach ${opts.handle} and choose "Yes, I trust this folder". Later launches in this folder will start on their own.`;
+  }
+  return `hc terminal @${opts.handle} is blocked; ${opts.userName} can attach with: hc attach ${opts.handle}`;
+}
+
 export type HcStatus = "idle" | "working" | "done" | "blocked" | "error" | "offline";
 
 const HC_STATUS_WORDS = new Set<HcStatus>(["idle", "working", "done", "blocked", "error", "offline"]);

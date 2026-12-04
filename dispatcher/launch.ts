@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import type { AgentKind, AgentsConfig, ConfiguredAgent } from "../src/shared/agents.ts";
 import { agentByHandle } from "../src/shared/agents.ts";
 import { FeedClient, formatThread } from "./client.ts";
-import { assertProjectsCwd, hcGet, hcKillOwned, hcRun, hcSend, hcWaitReady, kindCommand, type HcStatus, type HcTerminal } from "./hc.ts";
+import { blockedStartupReason, hcGet, hcKillOwned, hcReadScreen, hcRun, hcSend, hcWaitReady, kindCommand, resolveAgentCwd, type HcStatus, type HcTerminal } from "./hc.ts";
 import { FEED_BIN, KEY_VARS, REPO, bins, envInt, guard, loadOwned, run, saveOwned, scrubbedEnv, updateOwned, type OwnedAgent, type SpawnModel } from "./herdr.ts";
 import { USER_HANDLE, USER_NAME } from "../src/shared/api.ts";
 
@@ -79,7 +79,7 @@ export async function ensureConfiguredAgent(
   prompt: string,
   feedUrl: string,
 ): Promise<LaunchResult> {
-  const cwd = assertProjectsCwd(agent.cwd);
+  const cwd = resolveAgentCwd(agent.cwd);
   const readiness = await probeKind(agent.kind);
   if (!readiness.ok) return { terminal: { address: "", name: agent.handle, state: "offline", status: "offline" }, reused: false, readiness };
 
@@ -102,7 +102,8 @@ export async function ensureConfiguredAgent(
       // If it is blocked (trust or permission), surface that rather than launching a second terminal.
       const now = await hcGet(agent.handle);
       if (now?.status === "blocked") {
-        return { terminal: now, reused: true, readiness: { ok: false, needsLogin: false, reason: `hc terminal @${agent.handle} is blocked; ${USER_NAME} can attach with: hc attach ${agent.handle}` } };
+        const screen = await hcReadScreen(agent.handle).catch(() => "");
+        return { terminal: now, reused: true, readiness: { ok: false, needsLogin: false, reason: blockedStartupReason({ handle: agent.handle, cwd, screen, userName: USER_NAME }) } };
       }
       throw e;
     }
@@ -113,7 +114,8 @@ export async function ensureConfiguredAgent(
   const terminal = await hcRun({ name: agent.handle, cwd, argv, timeoutMs: 30_000 });
   const ready = await hcWaitReady(agent.handle, 90_000);
   if (ready.status === "blocked") {
-    return { terminal: ready, reused: false, readiness: { ok: false, needsLogin: false, reason: `hc terminal @${agent.handle} is blocked during startup; ${USER_NAME} can attach with: hc attach ${agent.handle}` } };
+    const screen = await hcReadScreen(agent.handle).catch(() => "");
+    return { terminal: ready, reused: false, readiness: { ok: false, needsLogin: false, reason: blockedStartupReason({ handle: agent.handle, cwd, screen, userName: USER_NAME }) } };
   }
   return { terminal: ready, reused: false, readiness };
 }
