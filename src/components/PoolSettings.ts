@@ -1,3 +1,5 @@
+import { ModelPicker } from "./ModelPicker.ts";
+import { needsPrivateTree } from "../shared/agents.ts";
 import type { Html } from "@effect/ui/html";
 import type { DispatcherConfig, ModelsCatalog, PoolConfig, PoolEntry } from "../shared/agents.ts";
 
@@ -8,7 +10,7 @@ const modes = {
   max: "Max · Parallelize where possible",
 };
 const reviews = { auto: "As needed", always: "Always", off: "Off" };
-const providers = { codex: "Codex", claude: "Claude" };
+const providers = { codex: "Codex", claude: "Claude", agy: "agy", grok: "Grok" };
 const limits = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [i + 1, String(i + 1)]));
 const muted = "text-[13px] text-muted-foreground";
 const button = "rounded-full border border-border px-3 py-1.5 text-sm font-semibold hover:bg-white/10";
@@ -62,7 +64,9 @@ export const PoolSettings = <Msg>(
   const add = (kind: PoolEntry["kind"]) => {
     let n = 1;
     while (pool.entries.some(e => e.id === `${kind}-${n}`)) n++;
-    const entry = { id: `${kind}-${n}`, kind, model: kind === "claude" ? "sonnet" : "", capacity: 1, enabled: true };
+    const preferred = { claude: "sonnet", agy: "gemini-4-neon-high", grok: "grok-4.7", codex: "" }[kind];
+    const model = catalog[kind].find(m => m.id === preferred)?.id ?? catalog[kind].find(m => m.id)?.id ?? "";
+    const entry = { id: `${kind}-${n}`, kind, model, capacity: 1, enabled: true };
     return change({ entries: [...pool.entries, entry] });
   };
 
@@ -85,8 +89,6 @@ export const PoolSettings = <Msg>(
     pool.entries.map(entry => {
       const patch = (fields: Partial<PoolEntry>) =>
         change({ entries: pool.entries.map(e => e.id === entry.id ? { ...e, ...fields } : e) });
-      const models = Object.fromEntries(catalog[entry.kind].map(m => [m.id, m.label]));
-      models[entry.model] ??= entry.model || "CLI default";
       return h.div.key(entry.id).class("space-y-3 rounded-2xl border border-border p-3").attrs({ role: "group", "aria-label": entry.id }).children(
         h.div.class("flex flex-wrap items-center justify-between gap-2").children(
           toggle(providers[entry.kind], entry.enabled, patch({ enabled: !entry.enabled })),
@@ -94,15 +96,17 @@ export const PoolSettings = <Msg>(
             .on("click", change({ entries: pool.entries.filter(e => e.id !== entry.id) })).children("Remove"),
         ),
         entry.enabled && !eligible(pool, entry, primary) && h.p.class("text-sm text-amber-400").children("Unavailable until you allow other models."),
-        h.div.class("grid grid-cols-[1fr_6rem] gap-3").children(
-          select("Model", entry.model, models, model => patch({ model })),
+        needsPrivateTree(entry.kind) && h.p.class(muted).children("Uses a private Git worktree. Reviews see committed files only."),
+        h.div.class("grid grid-cols-[minmax(0,1fr)_6rem] gap-3").children(
+          ModelPicker(h, { name: entry.id + "-model", kind: entry.kind, catalog, value: entry.model, onChange: model => patch({ model }) }),
           select("Capacity", String(entry.capacity), limits, value => patch({ capacity: Number(value) })),
         ),
       );
     }),
     h.div.class("flex flex-wrap gap-2").children(
-      h.button.class(button).attr("type", "button").on("click", add("codex")).children("+ Add Codex"),
-      h.button.class(button).attr("type", "button").on("click", add("claude")).children("+ Add Claude"),
+      (Object.keys(providers) as PoolEntry["kind"][]).map(kind =>
+        h.button.key(kind).class(button).attr("type", "button").on("click", add(kind))
+          .children("+ Add " + providers[kind] + (kind === "agy" ? " (Neon)" : ""))),
     ),
   );
 };

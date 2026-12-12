@@ -7,7 +7,7 @@ import { projectsDir, REPO, scrubbedEnv, stateDir } from "./herdr.ts";
 
 const forwarded = [
   "HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL",
-  "FEED_USER", "FEED_USER_NAME", "FEED_UNATTENDED", "FEED_GUARD_BIN",
+  "FEED_EXTRA_MODELS", "CODEX_HOME", "GROK_HOME", "CLAUDE_CONFIG_DIR", "FEED_USER", "FEED_USER_NAME", "FEED_UNATTENDED", "FEED_GUARD_BIN",
   "FEED_CLAUDE_BIN", "FEED_CODEX_BIN", "FEED_GROK_BIN", "FEED_AGY_BIN",
 ];
 

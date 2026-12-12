@@ -28,6 +28,10 @@ export function resolveCliBin(envVar: string, name: string): string {
   if (fromEnv) return fromEnv;
   const local = resolve(homedir(), ".local/bin", name);
   if (existsSync(local)) return local;
+  if (name === "grok") {
+    const installed = resolve(homedir(), ".grok/bin/grok");
+    if (existsSync(installed)) return installed;
+  }
   const brew = `/opt/homebrew/bin/${name}`;
   if (existsSync(brew)) return brew;
   return name;
@@ -78,6 +82,12 @@ export function guardArgv(model: string, claudeArgs: ReadonlyArray<string>): str
   return ["launch", "claude", "env", ...KEY_VARS.flatMap((k) => ["-u", k]), "claude", "--model", model, ...claudeArgs];
 }
 
+// Only catalog IDs and explicit host additions extend the built-in guard. An external guard still has final say.
+async function catalogAllows(kind: "claude" | "codex" | "grok" | "agy", model: string, bin?: string) {
+  const { allowedCatalogModel } = await import("../server/models.ts");
+  return allowedCatalogModel(kind, model, bin);
+}
+
 let warnedBuiltinGuard = false;
 
 export async function guard(model: string, claudeArgs: ReadonlyArray<string>): Promise<RunResult> {
@@ -89,7 +99,7 @@ export async function guard(model: string, claudeArgs: ReadonlyArray<string>): P
       console.warn(`[guard] ${bin} not found; using built-in model allowlist (API keys are scrubbed from agent env)`);
     }
     const m = model.trim();
-    if (!(CLAUDE_MODELS as ReadonlyArray<string>).includes(m)) {
+    if (!(CLAUDE_MODELS as ReadonlyArray<string>).includes(m) && !(await catalogAllows("claude", m))) {
       const msg = `BUILTIN_GUARD REFUSED: claude model '${m}' is not in allowlist (${CLAUDE_MODELS.join(", ")})`;
       console.error(`[guard] ${msg}`);
       return { code: 64, stdout: "", stderr: msg };
@@ -101,12 +111,12 @@ export async function guard(model: string, claudeArgs: ReadonlyArray<string>): P
   return r;
 }
 
-export async function guardGrok(model: string): Promise<RunResult> {
+export async function guardGrok(model: string, cli?: string): Promise<RunResult> {
   const bin = bins().guard;
   const explicit = Boolean(process.env.FEED_GUARD_BIN);
   const m = model.trim() || "grok-4.6";
   if (!explicit && !existsSync(bin)) {
-    if (!(GROK_MODELS as ReadonlyArray<string>).includes(m)) {
+    if (!(GROK_MODELS as ReadonlyArray<string>).includes(m) && !(await catalogAllows("grok", m, cli))) {
       return { code: 64, stdout: "", stderr: `BUILTIN_GUARD REFUSED: grok model '${m}' not in allowlist (${GROK_MODELS.join(", ")})` };
     }
     return { code: 0, stdout: "", stderr: "" };
@@ -140,12 +150,12 @@ export async function guardCli(kind: string, model: string, bin: string): Promis
   const m = model.trim();
   const guardBin = bins().guard;
   if (!process.env.FEED_GUARD_BIN && !existsSync(guardBin)) {
-    if (kind === "codex" && !(CODEX_MODELS as ReadonlyArray<string>).includes(m)) return refusal(`codex model '${m}' not in allowlist (${CODEX_MODELS.filter(Boolean).join(", ")})`);
-    if (kind === "agy" && m !== "" && !AGY_MODEL_RE.test(m)) return refusal(`agy model '${m}' not allowed (CLI default, or a gemini-/claude- model)`);
-    if (kind === "grok") return guardGrok(m);
+    if (kind === "codex" && !(CODEX_MODELS as ReadonlyArray<string>).includes(m) && !(await catalogAllows("codex", m, bin))) return refusal(`codex model '${m}' not in allowlist (${CODEX_MODELS.filter(Boolean).join(", ")})`);
+    if (kind === "agy" && m !== "" && !AGY_MODEL_RE.test(m) && !(await catalogAllows("agy", m, bin))) return refusal(`agy model '${m}' not allowed (CLI default, or a gemini-/claude- model)`);
+    if (kind === "grok") return guardGrok(m, bin);
     return { code: 0, stdout: "", stderr: "" };
   }
-  if (kind === "grok") return guardGrok(m);
+  if (kind === "grok") return guardGrok(m, bin);
   return run(guardBin, ["launch", kind, "env", ...KEY_VARS.flatMap((k) => ["-u", k]), OFFICIAL_BINS[kind], ...(m ? [kind === "agy" ? "--model" : "-m", m] : [])], {
     timeoutMs: 60_000,
     env: scrubbedEnv(),

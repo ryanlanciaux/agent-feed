@@ -8,7 +8,7 @@ import { ModelsCatalog } from "../shared/agents.ts";
 export class GetModels extends Query.Service<GetModels>()("feed/GetModels", {
   success: ModelsCatalog,
   error: FeedError,
-  staleTime: "5 minutes",
+  staleTime: "1 minute",
   idleTimeToLive: "10 minutes",
 }) {
   static readonly layer = this.toLayer(

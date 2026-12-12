@@ -3,7 +3,7 @@ import { effectivePool, encodeAgentsConfig } from "../src/shared/agents.ts";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -517,5 +517,42 @@ test("queued directions reach the next confined turn and cleanup retains reports
     assert.equal(sh(repo, "show", job.branch + ":pool-change.txt"), "example");
   } finally {
     cleanJobs("dispatcher", { all: true, force: true });
+  }
+});
+
+test("agy and Grok pool jobs use private Git trees and sandboxed CLI modes even for review", async t => {
+  const saved = { ...process.env };
+  t.after(() => { process.env = saved; });
+  process.env.HOME = base;
+  delete process.env.FEED_GUARD_BIN;
+  process.env.FEED_UNATTENDED = "1";
+  for (const kind of ["agy", "grok"] as const) {
+    const model = kind === "agy" ? "gemini-4-neon-xhigh" : "grok-4.7";
+    const config = parseAgentsConfig({ agents: [], dispatcher: { kind, model }, maxConcurrent: 2 });
+    const req = { ...poolInput, config };
+    assert.throws(() => startWorker({ ...req, isolate: false }, noLaunch), /private Git/);
+    const bin = join(base, kind);
+    process.env[kind === "agy" ? "FEED_AGY_BIN" : "FEED_GROK_BIN"] = bin;
+    const args = join(base, "flags");
+    writeFileSync(bin, `#!/bin/sh
+printf '%s\\n' "$@" > "${args}"
+echo '${kind === "agy" ? '{"response":"OK","status":"SUCCESS"}' : 'OK'}'
+`, { mode: 0o700 });
+    for (const readOnly of [true, false]) {
+      const { job } = startWorker({ ...req, readOnly }, noLaunch);
+      try {
+        assert.ok(job.tree && job.workdir !== repo);
+        const finished = await runWorkerJob(job.id);
+        assert.equal(finished.status, "done", finished.error);
+        const flags = readFileSync(args, "utf8").split("\n");
+        assert.ok(flags.includes("--sandbox") && flags.includes(model));
+        assert.ok(flags.includes(readOnly ? "plan" : kind === "agy" ? "accept-edits" : "acceptEdits"));
+        assert.ok(!flags.includes("--always-approve") && !flags.includes("--dangerously-skip-permissions"));
+      } finally {
+        finishPoolTurn("request", true);
+        cleanJobs("dispatcher", { all: true, force: true });
+      }
+      assert.ok(!existsSync(job.tree!));
+    }
   }
 });

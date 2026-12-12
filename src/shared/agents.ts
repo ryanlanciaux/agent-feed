@@ -88,7 +88,7 @@ export type ConfiguredAgent = typeof ConfiguredAgent.Type;
 const PoolLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: WORKER_HARD_CAP }));
 export const PoolEntry = Schema.Struct({
   id: Schema.String.check(Schema.isPattern(LANE_NAME_RE)),
-  kind: Schema.Literals(["codex", "claude"]),
+  kind: AgentKind,
   model: Schema.String,
   capacity: PoolLimit,
   enabled: Schema.Boolean,
@@ -122,14 +122,17 @@ export class AgentsConfigError extends Error {
   }
 }
 
+export const MODEL_ID = /^[a-z0-9][a-z0-9._-]{0,99}$/i;
+export const needsPrivateTree = (kind: AgentKind) => kind === "grok" || kind === "agy";
+
 function modelOk(kind: AgentKind, model: string): string | null {
   const m = model.trim();
   if (kind === "claude") {
-    if (!(CLAUDE_MODELS as ReadonlyArray<string>).includes(m)) {
+    if (!(CLAUDE_MODELS as ReadonlyArray<string>).includes(m) && m !== "haiku" && !(MODEL_ID.test(m) && m.startsWith("claude-"))) {
       return `claude model must be one of ${CLAUDE_MODELS.join(", ")}`;
     }
   } else if (kind === "grok") {
-    if (!(GROK_MODELS as ReadonlyArray<string>).includes(m)) {
+    if (!(MODEL_ID.test(m) && m.startsWith("grok-"))) {
       return `grok model must be one of ${GROK_MODELS.join(", ")}`;
     }
   }
@@ -144,7 +147,7 @@ export function validateAgentsConfig(config: AgentsConfig): string[] {
     poolIds.add(entry.id);
     const problem = modelOk(entry.kind, entry.model);
     if (problem) issues.push(`pool ${entry.id}: ${problem}`);
-    if (entry.model !== entry.model.trim() || (entry.kind === "codex" && entry.model && !/^[a-z0-9][a-z0-9._-]{0,99}$/i.test(entry.model)))
+    if (entry.model !== entry.model.trim() || (entry.model && !MODEL_ID.test(entry.model)))
       issues.push(`invalid pool model for ${entry.id}`);
   }
   const seen = new Set<string>();
@@ -278,7 +281,7 @@ export function effectivePool(config: AgentsConfig, primary = effectiveDispatche
   const capacity = Math.min(config.maxConcurrent, DEFAULT_MAX_WORKERS);
   return {
     mode: "auto", review: "auto", allowMixed: false, autoCleanup: true, maxWorkers: capacity,
-    entries: kind === "codex" || kind === "claude" ? [{ id: "primary", kind, model, capacity, enabled: true }] : [],
+    entries: [{ id: "primary", kind, model, capacity, enabled: true }],
   };
 }
 
@@ -446,6 +449,8 @@ export const ModelOption = Schema.Struct({
 export type ModelOption = typeof ModelOption.Type;
 
 export const ModelsCatalog = Schema.Struct({
+  sources: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  grokLoginRequired: Schema.optionalKey(Schema.Boolean),
   claude: Schema.Array(ModelOption),
   grok: Schema.Array(ModelOption),
   codex: Schema.Array(ModelOption),

@@ -1,3 +1,4 @@
+import { ModelPicker } from "../../components/ModelPicker.ts";
 import { Command, Component, Head, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Effect, Layer, Schema } from "effect";
@@ -9,7 +10,7 @@ import { FeedError } from "../../domain/Feed.ts";
 import { GetAgents } from "../../queries/GetAgents.ts";
 import { GetModels } from "../../queries/GetModels.ts";
 import { FeedApi } from "../../services/FeedApi.ts";
-import { AgentKind, AgentsConfig, AgentsRoster, ConfiguredAgent, DispatcherConfig, effectivePool, PoolConfig, SessionScope, type AgentView, type ModelOption, type ModelsCatalog } from "../../shared/agents.ts";
+import { AgentKind, AgentsConfig, AgentsRoster, ConfiguredAgent, DispatcherConfig, effectivePool, PoolConfig, SessionScope, type AgentView, type ModelsCatalog } from "../../shared/agents.ts";
 
 const emptyDraft = (): ConfiguredAgent => ({
   handle: "",
@@ -149,75 +150,7 @@ const Toggle = (h: Html.H<SettingsMsg>, label: string, field: "enabled" | "routa
       h.span.class("text-[13px] font-semibold", on ? "text-[#00ba7c]" : "text-muted-foreground").children(on ? "On" : "Off"),
     );
 
-const fallbackModels: ModelsCatalog = {
-  claude: [
-    { id: "opus", label: "Claude Opus (default alias)" },
-    { id: "sonnet", label: "Claude Sonnet (default alias)" },
-    { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
-    { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
-    { id: "fable", label: "Fable" },
-  ],
-  grok: [
-    { id: "grok-4.6", label: "Grok 4.6" },
-    { id: "grok-4.7", label: "Grok 4.7" },
-  ],
-  codex: [
-    { id: "", label: "CLI default" },
-    { id: "gpt-5.3-codex", label: "GPT-5.3 Codex" },
-    { id: "gpt-5-codex-mini", label: "GPT-5 Codex Mini" },
-  ],
-  agy: [
-    { id: "", label: "CLI default" },
-    { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
-    { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
-    { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)" },
-  ],
-};
-
-const CUSTOM_SENTINEL = "__custom__";
-
-const ModelPicker = (
-  h: Html.H<SettingsMsg>,
-  opts: {
-    readonly name: string;
-    readonly value: string;
-    readonly options: ReadonlyArray<ModelOption>;
-    readonly onChange: (value: string) => SettingsMsg;
-  },
-) => {
-  const known = opts.options.some((m) => m.id === opts.value);
-  const selectValue = known ? opts.value : CUSTOM_SENTINEL;
-  return h.div.class("space-y-2").children(
-    h.label.class("block space-y-1").children(
-      h.span.class("text-[13px] font-semibold text-muted-foreground").children("Model"),
-      h.select
-        .class("w-full rounded-xl border border-border bg-black px-3 py-2 text-[15px] outline-none focus:border-accent")
-        .attr("name", opts.name)
-        .prop("value", selectValue)
-        .on("change", ({ value }) => opts.onChange(value === CUSTOM_SENTINEL ? opts.value || "custom-model" : value))
-        .children(
-          opts.options.map((m) =>
-            h.option
-              .key(m.id || "__default__")
-              .attr("value", m.id)
-              .prop("selected", selectValue === m.id)
-              .children(m.id ? `${m.label} (${m.id})` : m.label),
-          ),
-          h.option
-            .key(CUSTOM_SENTINEL)
-            .attr("value", CUSTOM_SENTINEL)
-            .prop("selected", selectValue === CUSTOM_SENTINEL)
-            .children("Custom model ID…"),
-        ),
-    ),
-    !known &&
-      h.input
-        .class("w-full rounded-xl border border-border bg-transparent px-3 py-2 font-mono text-[14px] outline-none focus:border-accent")
-        .attrs({ name: `${opts.name}Custom`, placeholder: "Enter exact model ID (e.g. gemini-4-neon-medium)" })
-        .prop("value", opts.value)
-        .on("input", ({ value }) => opts.onChange(value)),
-  );
-};
+const fallbackModels: ModelsCatalog = { claude: [], grok: [], codex: [], agy: [] };
 
 export const AgentsSettingsPageNoDeps = Html.component({
   name: "AgentsSettingsPage",
@@ -330,7 +263,8 @@ export const AgentsSettingsPageNoDeps = Html.component({
   },
   head: () => [Head.title("Agents")],
   view: (h, model) => {
-    const catalog = AsyncResult.isSuccess(h.queries.models) ? h.queries.models.value : fallbackModels;
+    const catalog = AsyncResult.isSuccess(h.queries.models) ? h.queries.models.value :
+      AsyncResult.isFailure(h.queries.models) ? { ...fallbackModels, sources: { claude: "Catalog unavailable", grok: "Catalog unavailable", codex: "Catalog unavailable", agy: "Catalog unavailable" } } : fallbackModels;
     return h.div(
       PageHeader(h, { title: "Agents", subtitle: "Choose who answers your posts and when to use workers.", back: true }),
       AsyncResult.match(h.queries.agents, {
@@ -464,7 +398,7 @@ const DispatcherForm = (h: Html.H<SettingsMsg>, model: FormModel, catalog: Model
     ModelPicker(h, {
       name: "dispatcherModel",
       value: model.dispatcherDraft.model,
-      options: catalog[model.dispatcherDraft.kind],
+      kind: model.dispatcherDraft.kind, catalog,
       onChange: (value) => SettingsMessage.UpdatedDispatcherField({ field: "model", value }),
     }),
     h.label.class("block space-y-1").children(
@@ -559,7 +493,7 @@ const AgentForm = (h: Html.H<SettingsMsg>, model: FormModel, catalog: ModelsCata
     ModelPicker(h, {
       name: "model",
       value: model.draft.model,
-      options: catalog[model.draft.kind],
+      kind: model.draft.kind, catalog,
       onChange: (value) => SettingsMessage.UpdatedField({ field: "model", value }),
     }),
     Field(h, "Working folder (empty = FEED_PROJECTS_DIR)", "cwd", model.draft.cwd ?? ""),

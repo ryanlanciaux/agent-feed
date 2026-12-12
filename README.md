@@ -38,12 +38,20 @@ The wizard starts with a single primary and offers parallel workers when it find
 
 ## Working with a pool
 
-Choose **Agents → Execution pool**. With a Codex or Claude primary, the default pool uses that same model with up to three workers, bounded by the initial concurrency setting. Named specialists are optional. Explicit @mentions and multi-agent plans still use the specialist configuration.
+Choose **Agents → Execution pool**. Without explicit pool settings, the default pool uses the primary model with up to three workers, bounded by the initial concurrency setting. Named specialists are optional. Explicit @mentions and multi-agent plans still use the specialist configuration.
 
 - **Auto** lets the primary decide when to delegate. Try “Work with other agents and parallelize as much as possible” or “Get a second opinion on this change.”
 - **Prefer workers** and **Max** encourage more parallel work. **Solo** blocks pool launches. Preferences and independent review are model instructions. The launcher enforces enabled models, mixing rules, capacity and the eight-worker ceiling across owners.
-- Each worker runs a guarded CLI in a temporary local `hc` terminal. Read-only workers inspect the current checkout. Editing workers start from Git HEAD in separate worktrees, so they cannot see uncommitted changes in the original checkout. The primary collects reports and integrates changes. Review the combined result.
+- Each worker runs a guarded CLI in a temporary local `hc` terminal. Codex and Claude read-only workers inspect the current checkout. Grok and agy workers always require private Git worktrees. They use CLI sandbox and plan modes for reviews, so reviews see committed HEAD only. For an uncommitted change, share a relevant excerpt or use Codex or Claude. Editing workers start from Git HEAD in separate worktrees, so they cannot see uncommitted changes in the original checkout. The primary collects reports and integrates changes. Review the combined result.
 - **Steer** queues a direction for the worker's next turn in the same workspace. **Stop** cancels that worker. When the primary exits, remaining workers stop. Automatic cleanup removes clean worktrees and keeps unmerged branches. Inspect recent reports with `bin/feed work ls --as dispatcher` and `bin/feed work collect <id> --as dispatcher`. With cleanup enabled, reports become eligible for pruning after 24 hours on subsequent launches.
+
+### Model choices
+
+Choose **Agents → Execution pool → Edit** to add Codex, Claude, Grok or agy (Gemini Neon). Enable **Allow models other than the primary** to delegate across models. The same picker is available for the primary and named specialists.
+
+The API reads the installed CLI catalogs with `codex debug models`, `grok models` and `agy models`, and reads Claude Code’s local catalog cache. Each picker shows its source. If discovery fails, saved selections and manual entry remain available. Sign in on the host and reopen settings after a minute to refresh. Listing a model does not confirm account access or quota.
+
+Use **Custom model ID** to enter an exact CLI ID. To add models outside the built-in allowlist and provider caches, set `FEED_EXTRA_MODELS=codex:gpt-example,agy:gemini-example` in the host’s private `.env`, substituting your actual model IDs. Use `claude:` or `grok:` for those providers. Restart the API and dispatcher. This also adds those IDs to the picker. External model guards retain their own policy.
 
 Use `bin/feed pool` to check available slots. Slots reflect configuration and running jobs. They do not verify provider login or quota. Each worker uses the local provider account and can consume additional usage.
 

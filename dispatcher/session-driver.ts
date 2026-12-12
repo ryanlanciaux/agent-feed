@@ -1,12 +1,13 @@
 import { listenForStop } from "./turn-control.ts";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { resolve, sep } from "node:path";
+import { realpathSync } from "node:fs";
 import type { AgentKind } from "../src/shared/agents.ts";
 import { USER_HANDLE, USER_NAME } from "../src/shared/api.ts";
 import type { AgentSession, SessionTurn } from "../src/shared/sessions.ts";
 import { runClaude } from "./claude.ts";
-import { FEED_BIN, guardCli, isUnattended, projectsDir, REPO, resolveCliBin, scrubbedEnv } from "./herdr.ts";
+import { FEED_BIN, stateDir, guardCli, isUnattended, projectsDir, REPO, resolveCliBin, scrubbedEnv } from "./herdr.ts";
 import { normalizeAgyModel } from "../server/models.ts";
 
 export interface SessionTurnRequest {
@@ -26,6 +27,7 @@ export interface SessionTurnRequest {
    * Run inside a tree someone else is using, so never with skip-permissions / sandbox bypass.
    * "read-only": inspect only. "workspace": edit files and run build/test commands. Only claude and codex can be confined; other kinds are refused.
    */
+  readonly privatePoolTree?: string;
   readonly confine?: "read-only" | "workspace";
 }
 
@@ -179,15 +181,30 @@ async function runCodexTurn(req: SessionTurnRequest): Promise<SessionTurnResult>
   };
 }
 
+// Grok and agy may use their own sandbox modes only inside a dispatcher-created worktree.
+function privatePoolJob(req: SessionTurnRequest): boolean {
+  const id = req.extraEnv?.FEED_WORKER_ID;
+  if (!id || !/^[0-9a-f]{6}$/.test(id) || req.feedAs !== "dispatcher~" + id || !req.cwd || !req.privatePoolTree) return false;
+  const expected = resolve(stateDir(), "workers", id, "tree");
+  if (req.privatePoolTree !== expected) return false;
+  try {
+    const tree = realpathSync(expected);
+    const cwd = realpathSync(req.cwd);
+    return tree === resolve(realpathSync(stateDir()), "workers", id, "tree") && (cwd === tree || cwd.startsWith(tree + sep));
+  } catch { return false; }
+}
+
 async function runGrokTurn(req: SessionTurnRequest): Promise<SessionTurnResult> {
   const model = req.model.trim() || "grok-4.6";
-  if (req.confine) return refusedTurn(`grok cannot be confined to a ${req.confine} run; refusing to run it in a live tree`);
+  if (req.confine && !privatePoolJob(req)) return refusedTurn(`grok cannot be confined to a ${req.confine} run; refusing to run it in a live tree`);
   const bin = resolveCliBin("FEED_GROK_BIN", "grok");
   const g = await guardCli("grok", model, bin);
   if (g.code !== 0) {
     return { ok: false, refused: true, code: g.code, result: "", error: (g.stderr || g.stdout).trim(), sessionId: null };
   }
-  const args = ["-p", "-m", model, "--effort", "high", ...(isUnattended() ? ["--always-approve"] : []), req.prompt];
+  const args = ["-p", "-m", model, "--effort", "high", ...(req.confine
+    ? ["--sandbox", "enabled", "--permission-mode", req.confine === "read-only" ? "plan" : "acceptEdits"]
+    : isUnattended() ? ["--always-approve"] : []), req.prompt];
   const r = await spawnCollect(bin, args, {
     cwd: req.cwd ?? projectsDir(),
     env: agentEnv(req),
@@ -224,13 +241,15 @@ function parseAgyJson(stdout: string): { sessionId: string | null; result: strin
 async function runAgyTurn(req: SessionTurnRequest): Promise<SessionTurnResult> {
   const bin = resolveCliBin("FEED_AGY_BIN", "agy");
   const model = normalizeAgyModel(req.model);
-  if (req.confine) return refusedTurn(`agy cannot be confined to a ${req.confine} run; refusing to run it in a live tree`);
+  if (req.confine && !privatePoolJob(req)) return refusedTurn(`agy cannot be confined to a ${req.confine} run; refusing to run it in a live tree`);
   const g = await guardCli("agy", model, bin);
   if (g.code !== 0) return refusedTurn((g.stderr || g.stdout).trim());
   const args = [
     "--output-format",
     "json",
-    ...(isUnattended() ? ["--dangerously-skip-permissions"] : []),
+    ...(req.confine
+      ? ["--sandbox", "--mode", req.confine === "read-only" ? "plan" : "accept-edits"]
+      : isUnattended() ? ["--dangerously-skip-permissions"] : []),
     ...(model ? ["--model", model] : []),
     ...(req.resumeId ? ["--resume", req.resumeId] : []),
     "-p",

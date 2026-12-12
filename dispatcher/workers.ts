@@ -6,6 +6,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, 
 import { relative, resolve, sep } from "node:path";
 import {
   agentByHandle,
+  needsPrivateTree,
   effectiveOrchestration,
   resolveLane,
   WORKER_HARD_CAP,
@@ -291,15 +292,19 @@ function startLocked(
   let base: string | null = null;
   let tree: string | null = null;
   let workdir = cwd;
-  const isolated = lane.worktree && input.isolate !== false && gitOk(cwd, ["rev-parse", "--git-dir"]);
   const pooled = input.owner === "dispatcher";
+  const privateOnly = pooled && needsPrivateTree(lane.kind);
+  const needsTree = lane.worktree || privateOnly;
+  const isolated = needsTree && input.isolate !== false && gitOk(cwd, ["rev-parse", "--git-dir"]);
+  if (privateOnly && !isolated) throw new Error(`${lane.kind} needs a private Git worktree, including for reviews`);
+  if (privateOnly && !lane.worktree) warnings.push("Reviewing committed HEAD in a separate worktree. Local changes are excluded.");
   if (pooled && lane.worktree && !isolated) throw new Error("pool edits require an isolated Git worktree, use --read-only for inspection");
   // Anything running in a tree the owner is using is confined; only a private worktree gets the unattended full-access mode.
   const confine: "read-only" | "workspace" | null = !lane.worktree ? "read-only" : isolated && !pooled ? null : "workspace";
-  if (confine && lane.kind !== "claude" && lane.kind !== "codex") {
+  if (confine && !privateOnly && needsPrivateTree(lane.kind)) {
     throw new Error(`lane '${lane.name}' runs in place and ${lane.kind} cannot be confined to ${confine}; point the lane at a claude or codex agent, or give it a worktree`);
   }
-  if (lane.worktree && input.isolate !== false) {
+  if (needsTree && input.isolate !== false) {
     if (isolated) {
       repo = git(cwd, ["rev-parse", "--show-toplevel"]);
       base = git(repo, ["rev-parse", "HEAD"]);
@@ -422,13 +427,19 @@ export async function runWorkerJob(id: string, deps: RunWorkerDeps = {}): Promis
       turn = await runTurn({
         kind: job.kind, model: job.model, prompt, feedAs: workerIdentity(job),
         feedUrl: job.feedUrl, cwd: job.workdir, timeoutMs,
+        ...(job.owner === "dispatcher" && job.tree && needsPrivateTree(job.kind) ? { privatePoolTree: job.tree } : {}),
         ...(confineOf(job) ? { confine: confineOf(job)! } : {}),
         extraEnv: { FEED_WORKER: "1", FEED_WORKER_ID: job.id, FEED_WORKER_OWNER: job.owner },
       });
     } catch (e) {
       turn = { ok: false, refused: false, code: null, result: "", error: e instanceof Error ? e.message : String(e), sessionId: null };
     }
-    if (job.tree) snapshotUncommitted(job);
+    if (job.tree && confineOf(job) === "read-only") {
+      const changes = jobChanges(job);
+      if (!changes || changes.dirty || changes.commits.length) {
+        turn = { ...turn, ok: false, error: "Review changed its private worktree or could not verify it. Inspect the worker before cleanup." };
+      }
+    } else if (job.tree) snapshotUncommitted(job);
     const done = withStartLock(() => {
       const latest = loadJob(id);
       if (!latest) throw new Error("worker was removed");
@@ -452,6 +463,7 @@ export async function runWorkerJob(id: string, deps: RunWorkerDeps = {}): Promis
 
 /** Safety net: a worker that forgot to commit still leaves its work on the branch. */
 function snapshotUncommitted(job: WorkerJob): void {
+  if (confineOf(job) === "read-only") return;
   if (!job.tree || !existsSync(job.tree)) return;
   try {
     if (!git(job.tree, ["status", "--porcelain"])) return;

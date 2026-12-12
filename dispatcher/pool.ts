@@ -1,4 +1,4 @@
-import { effectivePool, effectiveDispatcher, WORKER_HARD_CAP, type AgentsConfig } from "../src/shared/agents.ts";
+import { needsPrivateTree, effectivePool, effectiveDispatcher, WORKER_HARD_CAP, type AgentsConfig } from "../src/shared/agents.ts";
 import type { PoolStatus } from "../src/shared/pool.ts";
 import type { WorkerJob } from "./workers.ts";
 import { FEED_BIN } from "./herdr.ts";
@@ -43,9 +43,9 @@ export function poolPrompt(config: AgentsConfig, postId: string, workers: readon
     pool.review === "always" ? "Get independent read-only review of changes before reporting success when possible." :
       pool.review === "off" ? "Skip unsolicited review." : "Use independent review for risky changes.",
     `Pool has ${slots} free slots, maximum ${pool.maxWorkers}. Refresh via ${f} pool. Entries (id, harness/model, available):`,
-    ...entries.map(e => `${e.id} ${e.kind}/${e.model || "default"} ${e.available}`),
+    ...entries.map(e => `${e.id} ${e.kind}/${e.model || "default"} ${e.available}${needsPrivateTree(e.kind) ? " (private Git HEAD only, including reviews)" : ""}`),
     `${f} work start --parent ${postId} --lane <id> --title "<short public assignment>" --cwd <project path> [--read-only] "<complete brief>"`,
-    "Start all independent jobs before waiting. Workers are silent and see only the brief. Use --read-only for investigations and review of the current checkout. Edits use private Git worktrees from HEAD, missing local changes. Keep edits that depend on dirty files yourself.",
+    "Start all independent jobs before waiting. Workers are silent and see only the brief. Use --read-only for investigations and reviews. Grok and agy (including Gemini Neon) only see committed HEAD in a private worktree, even for reviews. For dirty changes use Codex or Claude, or provide relevant excerpts in the brief. Never claim unseen edits were reviewed. Edits use private Git worktrees from HEAD, missing local changes. Keep edits that depend on dirty files yourself.",
     `Inspect with ${f} work ls. Queue a direction with ${f} work steer <id> "<follow-up>" or cancel with ${f} work stop <id>. Use ${f} work wait <ids> repeatedly on exit 2. Then ${f} work collect <id> for every report. Resolve disagreements, integrate intended changes from feed-work/<id> and verify the combined result. Never push. Stop unused workers before replying.`,
     pool.autoCleanup ? "Clean worktrees are removed automatically on exit. Unmerged work stays on its branch." : `Leave worktrees for manual cleanup with ${f} work clean <ids>.`,
   ].join("\n");
