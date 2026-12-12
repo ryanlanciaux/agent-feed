@@ -24,13 +24,13 @@ const inline: ComposerProps = {
 export const ComposerCases = Case.make(Composer, {
   empty: { props: main, layer: fixtureLayer() },
   drafting: { props: main, layer: fixtureLayer(), messages: [ComposerMessage.UpdatedBody({ body: "Shipping the thread view today. @dispatcher can you review?" })] },
-  nearLimit: { props: main, layer: fixtureLayer(), model: { body: "x".repeat(MAX_POST_LENGTH - 40), posting: false, error: null } },
-  overLimit: { props: main, layer: fixtureLayer(), model: { body: "x".repeat(MAX_POST_LENGTH + 12), posting: false, error: null } },
+  nearLimit: { props: main, layer: fixtureLayer(), model: { drafts: {}, project: "", answer: null, search: null, body: "x".repeat(MAX_POST_LENGTH - 40), posting: false, error: null } },
+  overLimit: { props: main, layer: fixtureLayer(), model: { drafts: {}, project: "", answer: null, search: null, body: "x".repeat(MAX_POST_LENGTH + 12), posting: false, error: null } },
   posting: {
     props: main,
     layer: pendingLayer,
     messages: [ComposerMessage.UpdatedBody({ body: "Posting this one…" }), ComposerMessage.RequestedPost()],
   },
-  failed: { props: main, layer: fixtureLayer(), model: { body: "Will this go through?", posting: false, error: "502 Bad Gateway" } },
+  failed: { props: main, layer: fixtureLayer(), model: { drafts: {}, project: "", answer: null, search: null, body: "Will this go through?", posting: false, error: "502 Bad Gateway" } },
   inlineReply: { props: inline, layer: fixtureLayer() },
 });

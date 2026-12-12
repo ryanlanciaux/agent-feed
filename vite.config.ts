@@ -11,14 +11,24 @@ export default defineConfig(({ mode }) => {
   const allowedHosts = (env.FEED_ALLOWED_HOSTS ?? "").split(",").map((h) => h.trim()).filter(Boolean);
   const proxy = { "/api": { target: `http://127.0.0.1:${apiPort}`, changeOrigin: true } };
 
+  const isLocalHost = host === "127.0.0.1" || host === "localhost" || host === "::1";
+  const enableDevTools = env.FEED_DEVTOOLS === "1" || (env.FEED_DEVTOOLS !== "0" && isLocalHost);
+
   return {
     plugins: [
       tailwindcss(),
-      DevToolsVite.plugin({
-        overlay: { position: "BottomRight" },
-        workbench: { cases: "/src/**/*.cases.ts", setup: "/src/styles/globals.css" },
-      }) as unknown as Plugin,
+      ...(enableDevTools
+        ? [
+            DevToolsVite.plugin({
+              overlay: { position: "BottomRight" },
+              workbench: { cases: "/src/**/*.cases.ts", setup: "/src/styles/globals.css" },
+            }) as unknown as Plugin,
+          ]
+        : []),
     ],
+    optimizeDeps: {
+      include: ["effect", "effect/reactivity", "@effect/ui", "@effect/ui/html", "@effect/platform-browser"],
+    },
     define: {
       __FEED_USER__: JSON.stringify(env.FEED_USER ?? ""),
       __FEED_USER_NAME__: JSON.stringify(env.FEED_USER_NAME ?? ""),
@@ -26,7 +36,9 @@ export default defineConfig(({ mode }) => {
     resolve: {
       dedupe: ["effect", "@effect/ui", "@effect/ui-kit", "@effect/ui-devtools"],
     },
-    server: { host, port: webPort, strictPort: true, allowedHosts, proxy },
+    server: { host, port: webPort, strictPort: true, allowedHosts, proxy,
+      fs: { deny: [".env", ".env.*", "*.{crt,pem,key}", "**/.git/**", "**/*.local.json", "**/agents.json", "**/data/**"] },
+    },
     preview: { host, port: webPort, allowedHosts, proxy },
   };
 });

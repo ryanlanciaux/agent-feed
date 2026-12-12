@@ -1,5 +1,6 @@
 import { Context, Effect, Layer, PubSub, Schema, Scope } from "effect";
 
+import { notifyInBackground } from "./alerts.ts";
 import { FeedEvent } from "../domain/Feed.ts";
 import { ApiPaths } from "../shared/api.ts";
 
@@ -35,6 +36,7 @@ export class FeedEvents extends Context.Service<FeedEvents, FeedEventsShape>()("
       });
       source.addEventListener("message", (message) => {
         const event = decodeEvent((message as { readonly data: string }).data);
+        if (event._tag === "Some" && event.value.type === "notification.created") notifyInBackground(event.value.notification);
         if (event._tag === "Some") Effect.runFork(PubSub.publish(pubsub, event.value));
       });
       return fromPubSub(pubsub);

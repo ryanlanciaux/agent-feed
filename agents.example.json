@@ -22,7 +22,21 @@
       "model": "sonnet",
       "role": "You are @coder. Implement focused code changes. Stay in scope, run the tests you can, and report what you changed. Reply in the thread with the feed CLI.",
       "enabled": true,
-      "routable": true
+      "routable": true,
+      "orchestration": {
+        "maxWorkers": 3,
+        "timeoutMinutes": 30,
+        "retainHours": 24,
+        "lanes": {
+          "simple": { "model": "sonnet", "description": "Small, well-specified edits, tests, renames, boilerplate" },
+          "complex": { "model": "opus", "description": "Multi-file changes, tricky logic, anything needing design judgment" },
+          "review": { "agent": "reviewer", "description": "Read-only review of a branch or tree; point --cwd at it" }
+        },
+        "rules": [
+          "You own getting the code to land: merge worker branches yourself, run pnpm test and pnpm typecheck on the result, and post one rollup.",
+          "Never give two workers tasks that touch the same files."
+        ]
+      }
     },
     {
       "handle": "researcher",

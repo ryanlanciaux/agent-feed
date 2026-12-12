@@ -1,7 +1,12 @@
+import { ReplyBlock } from "../shared/blocks.ts";
+import { Activity } from "../shared/activity.ts";
 import { Query } from "@effect/ui";
 import { Schema } from "effect";
 
 import type * as Api from "../shared/api.ts";
+import { Explainer } from "../shared/explainer.ts";
+
+export { Explainer };
 
 export const AuthorKind = Schema.Literals(["user", "agent"]);
 export const AgentStatus = Schema.Literals(["idle", "working", "done", "offline"]);
@@ -22,21 +27,13 @@ export const Author = Schema.Struct({
 });
 export type Author = typeof Author.Type;
 
-export const MediaKind = Schema.Literals(["reel", "video", "image"]);
-export const Media = Schema.Struct({
-  id: Schema.String,
-  kind: MediaKind,
-  url: Schema.String,
-  caption: Schema.String,
-  width: Schema.NullOr(Schema.Number),
-  height: Schema.NullOr(Schema.Number),
-  durationMs: Schema.NullOr(Schema.Number),
-  cardId: Schema.NullOr(Schema.String),
-  cardUrl: Schema.NullOr(Schema.String),
-});
-export type Media = typeof Media.Type;
+import { Media } from "../shared/media.ts";
+export { Media, MediaKind } from "../shared/media.ts";
 
 export const Post = Schema.Struct({
+  choices: Schema.optionalKey(Schema.Array(Schema.String)),
+  attention: Schema.optionalKey(Schema.Literals(["ask", "failed"])),
+  final: Schema.optionalKey(Schema.Boolean),
   id: Schema.String,
   authorId: Schema.String,
   parentId: Schema.NullOr(Schema.String),
@@ -46,9 +43,12 @@ export const Post = Schema.Struct({
   replyCount: Schema.Number,
   author: Author,
   parentAuthorHandle: Schema.NullOr(Schema.String),
+  blocks: Schema.optionalKey(Schema.Array(ReplyBlock)),
   media: Schema.optionalKey(Schema.Array(Media)),
+  explainer: Schema.optionalKey(Explainer),
 });
 export type Post = typeof Post.Type;
+export const FeedRows = Schema.Array(Schema.Struct({ post: Post, activity: Activity }));
 
 // `seen` is optional on the wire: an API that predates seen tracking omits it, and every reel then counts as unseen.
 export const ReelItem = Schema.Struct({ post: Post, media: Media, seen: Schema.optionalKey(Schema.Boolean) });
@@ -83,10 +83,18 @@ export type Profile = typeof Profile.Type;
 export const FeedEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("post.created"), post: Post }),
   Schema.Struct({ type: Schema.Literal("notification.created"), notification: Notification, unread: Schema.Number }),
+  Schema.Struct({ type: Schema.Literal("notifications.preference"), mode: Schema.String }),
   Schema.Struct({ type: Schema.Literal("notifications.read"), unread: Schema.Number }),
   Schema.Struct({ type: Schema.Literal("author.updated"), author: Author }),
+  Schema.Struct({ type: Schema.Literal("saved.updated") }),
+  Schema.Struct({ type: Schema.Literal("todos.updated") }),
+  Schema.Struct({ type: Schema.Literal("activity.updated") }),
   Schema.Struct({ type: Schema.Literal("agents.updated") }),
   Schema.Struct({ type: Schema.Literal("reel.seen"), mediaId: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("sessions.updated") }),
+  Schema.Struct({ type: Schema.Literal("routines.updated") }),
+  Schema.Struct({ type: Schema.Literal("routine.trigger"), routineId: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("memory.updated") }),
 ]);
 export type FeedEvent = typeof FeedEvent.Type;
 

@@ -12,7 +12,7 @@ export type StepStatus = "pending" | "running" | "done" | "failed" | "skipped";
 
 export interface PlanStepState extends PlanStep {
   status: StepStatus;
-  runtime?: "t3" | "hc";
+  runtime?: "session" | "t3" | "hc";
   cwd?: string;
   t3ThreadId?: string;
   t3Url?: string;
@@ -33,6 +33,7 @@ export interface PlanState {
   planPostId: string;
   createdAt: string;
   status: "running" | "done" | "failed";
+  held?: boolean;
   source: "parser" | "dispatcher";
   /** Matched project for the post, if any: steps start there. */
   projectPath?: string | null;
@@ -151,7 +152,7 @@ export interface PlanDeps {
   readonly client: FeedClient;
   readonly getConfig: () => AgentsConfig;
   /** Starts one step; returns the runtime it ended up on, or throws with a reason. */
-  readonly startStep: (plan: PlanState, step: PlanStepState, task: string, threadText: string) => Promise<{ runtime: "t3" | "hc"; cwd: string; t3ThreadId?: string; t3Url?: string }>;
+  readonly startStep: (plan: PlanState, step: PlanStepState, task: string, threadText: string) => Promise<{ runtime: "session" | "t3" | "hc"; cwd: string; t3ThreadId?: string; t3Url?: string }>;
   /** Steps in flight across both runtimes (plan steps and other agents). */
   readonly liveCount: () => number;
   /** Whether this agent is already busy with something (then its step waits). */
@@ -194,7 +195,7 @@ export class PlanRunner {
   private async advance(plan: PlanState): Promise<void> {
     const max = this.d.getConfig().maxConcurrent;
     for (const step of plan.steps) {
-      if (step.status !== "pending") continue;
+      if (plan.held || step.status !== "pending") continue;
       const deps = step.dependsOn.map((i) => plan.steps.find((s) => s.index === i)!).filter(Boolean);
       const blocked = deps.find((s) => s.status === "failed" || s.status === "skipped");
       if (blocked) {
@@ -213,8 +214,11 @@ export class PlanRunner {
     if (plan.steps.every((s) => s.status === "done" || s.status === "failed" || s.status === "skipped")) {
       plan.status = plan.steps.every((s) => s.status === "done") ? "done" : "failed";
       savePlan(plan);
-      const summary = plan.steps.map((s) => `${s.index}. @${s.handle} ${s.status}${dur(s.startedAt, s.finishedAt)}`).join("\n");
-      await this.post(plan, `Plan ${plan.status === "done" ? "finished" : "ended with problems"}:\n${summary}`);
+      const summary = plan.steps.map((s) => `${s.index}. @${s.handle} ${s.status}${dur(s.startedAt, s.finishedAt)}${s.result ? " · " + s.result.split("\n")[0]!.slice(0, 140) : ""}`).join("\n");
+      const details = plan.steps.flatMap(s => (s.result ?? "").split("\n")
+        .filter(line => /^(checks|review|tests|verification)\s*[:—–-]/i.test(line)).map(line => line.slice(0, 220)));
+      await this.post(plan, [`Plan ${plan.status === "done" ? "finished" : "ended with problems"}:`, summary,
+        ...new Set(details)].join("\n").slice(0, 18000));
       this.log(`plan ${plan.id} ${plan.status}`);
     }
   }
@@ -259,6 +263,6 @@ export class PlanRunner {
   }
 
   private async post(plan: PlanState, text: string): Promise<void> {
-    await this.d.client.createPost(text, { as: "dispatcher", parentId: plan.planPostId }).catch((e: Error) => this.log(`plan post failed: ${e.message}`));
+    await this.d.client.createPost(text, { as: "dispatcher", parentId: plan.planPostId, ...(plan.status === "failed" ? { attention: "failed" as const } : plan.status === "done" ? { final: true } : {}) }).catch((e: Error) => this.log(`plan post failed: ${e.message}`));
   }
 }

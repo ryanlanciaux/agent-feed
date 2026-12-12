@@ -16,7 +16,7 @@ export class GetMemory extends Query.StreamService<GetMemory>()("feed/GetMemory"
     Effect.gen(function* () {
       const api = yield* FeedApi;
       const events = yield* FeedEvents;
-      return () => follow(events, api.memory, (state) => state);
+      return () => follow(events, api.memory, (state) => state, ["memory.updated"]);
     }),
   );
 }

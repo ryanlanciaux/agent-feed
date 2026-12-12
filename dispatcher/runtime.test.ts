@@ -108,7 +108,7 @@ test("phaseOf: waiting and pending requests need a human; idle is not a failure"
 });
 
 test("thread links point at the local T3 server; CLI stack traces shrink to one line", () => {
-  assert.equal(localThreadUrl("https://app.t3.codes/threads/env/mcp%3Aabc", "http://100.1.2.3:3773"), "http://100.1.2.3:3773/threads/env/mcp%3Aabc");
+  assert.equal(localThreadUrl("https://app.t3.codes/threads/env/mcp%3Aabc", "http://192.0.2.10:3773"), "http://192.0.2.10:3773/threads/env/mcp%3Aabc");
   assert.equal(localThreadUrl("https://app.t3.codes/threads/env/x", null), "https://app.t3.codes/threads/env/x");
   assert.equal(
     t3ErrorText("[19:36:54.512] ERROR (#2): ProjectAlreadyExistsError: An active project already exists for '/x'.\n    at file:///t3:1:1"),
@@ -277,4 +277,13 @@ test("liveStepCount counts active T3 runs and hc terminals, not idle T3 threads"
     }),
     3,
   );
+});
+
+test("signalledFailure: a newest --failed or --ask post means the step did not finish; --final or no signal does not", async () => {
+  const { signalledFailure } = await import("./runtime.ts");
+  assert.equal(signalledFailure([]), null);
+  assert.equal(signalledFailure([{ final: false, attention: null }]), null);
+  assert.equal(signalledFailure([{ final: true }, { attention: "failed" }]), null, "a later --final wins");
+  assert.equal(signalledFailure([{ attention: "failed" }, { final: true }]), "agent reported failure");
+  assert.equal(signalledFailure([{ attention: "ask" }]), "agent needs a decision");
 });

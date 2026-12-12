@@ -1,0 +1,27 @@
+{
+  "providers": {
+    "desktop": {
+      "type": "openai-compatible",
+      "baseUrl": "http://127.0.0.1:1234/v1"
+    },
+    "hosted": {
+      "type": "openai-compatible",
+      "baseUrl": "https://models.example.invalid/v1",
+      "apiKeyEnv": "FEED_PROVIDER_TOKEN",
+      "remoteFor": []
+    }
+  },
+  "intelligence": {
+    "embeddings": { "provider": "transformers", "model": "Xenova/all-MiniLM-L6-v2" },
+    "synthesis": { "provider": "local", "model": "auto" },
+    "extraction": { "provider": "off", "model": "" },
+    "summaries": { "provider": "off", "model": "" }
+  },
+  "retrieval": {
+    "semantic": 40,
+    "keyword": 20,
+    "relationships": 20,
+    "recency": 10,
+    "projectRelevance": 10
+  }
+}

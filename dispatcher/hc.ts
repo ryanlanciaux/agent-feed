@@ -2,9 +2,10 @@ import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, sep } from "node:path";
 import type { AgentKind, ConfiguredAgent } from "../src/shared/agents.ts";
-import { bins as herdrBins, projectsDir, run, scrubbedEnv, type RunResult } from "./herdr.ts";
+import { normalizeAgyModel } from "../server/models.ts";
+import { bins as herdrBins, isUnattended, projectsDir, resolveCliBin, run, scrubbedEnv, type RunResult } from "./herdr.ts";
 
-export const hcBin = () => process.env.FEED_HC_BIN ?? resolve(homedir(), ".local/bin/hc");
+export const hcBin = () => resolveCliBin("FEED_HC_BIN", "hc");
 
 export async function hc(args: ReadonlyArray<string>, opts: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<RunResult & { json: Record<string, unknown> | null }> {
   const r = await run(hcBin(), ["--json", ...args], { timeoutMs: opts.timeoutMs ?? 60_000, env: opts.env ?? scrubbedEnv() });
@@ -207,12 +208,12 @@ export async function hcWaitReady(name: string, timeoutMs = 60_000): Promise<HcT
         continue;
       }
     }
-    if (t && t.state === "live" && t.status && t.status !== "working") return t;
+    if (t && t.state === "live" && t.status) return t;
     if (t && (t.status === "blocked" || t.status === "error")) return t;
     const remaining = Math.max(1, Math.round((deadline - Date.now()) / 1000));
     await hc(["wait", name, "--timeout", String(Math.min(15, remaining))], { timeoutMs: 20_000 }).catch(() => {});
     const again = await hcGet(name);
-    if (again && again.state === "live" && again.status && again.status !== "working") return again;
+    if (again && again.state === "live" && again.status) return again;
   }
   const last = await hcGet(name);
   if (last) return last;
@@ -245,22 +246,49 @@ export function kindCommand(agent: ConfiguredAgent, task: string, env: { feedAs:
   ];
   const model = agent.model.trim();
   const kind: AgentKind = agent.kind;
+  const yolo = isUnattended();
   if (kind === "claude") {
     const bin = process.env.FEED_CLAUDE_BIN ?? herdrBins().claude;
-    return [...envPrefix, bin, "--model", model || "sonnet", "--effort", "medium", "--dangerously-skip-permissions", task];
+    return [
+      ...envPrefix,
+      bin,
+      "--model",
+      model || "sonnet",
+      "--effort",
+      "medium",
+      ...(yolo ? ["--dangerously-skip-permissions"] : []),
+      task,
+    ];
   }
   if (kind === "grok") {
-    const bin = process.env.FEED_GROK_BIN ?? resolve(homedir(), ".local/bin/grok");
-    return [...envPrefix, bin, "-m", model || "grok-4.6", "--effort", "high", "--always-approve", task];
+    const bin = resolveCliBin("FEED_GROK_BIN", "grok");
+    return [
+      ...envPrefix,
+      bin,
+      "-m",
+      model || "grok-4.6",
+      "--effort",
+      "high",
+      ...(yolo ? ["--always-approve"] : []),
+      task,
+    ];
   }
   if (kind === "codex") {
-    const bin = process.env.FEED_CODEX_BIN ?? resolve(homedir(), ".local/bin/codex");
+    const bin = resolveCliBin("FEED_CODEX_BIN", "codex");
     const args = [...envPrefix, bin, "--no-daemon"];
+    if (yolo) args.push("--dangerously-bypass-approvals-and-sandbox");
     if (model) args.push("-m", model);
     args.push(task);
     return args;
   }
-  const bin = process.env.FEED_AGY_BIN ?? resolve(homedir(), ".local/bin/agy");
-  // Official interactive first-prompt flag; no wrappers or permission-bypass flags.
-  return [...envPrefix, bin, "--prompt-interactive", task];
+  const bin = resolveCliBin("FEED_AGY_BIN", "agy");
+  const agyModel = normalizeAgyModel(model);
+  return [
+    ...envPrefix,
+    bin,
+    ...(yolo ? ["--dangerously-skip-permissions"] : []),
+    ...(agyModel ? ["--model", agyModel] : []),
+    "--prompt-interactive",
+    task,
+  ];
 }

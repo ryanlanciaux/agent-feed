@@ -80,9 +80,15 @@ export const threadNode: ThreadNode = {
 
 export const digest = makePost(scout, "Daily digest: 3 PRs merged, 1 flaky test quarantined, dependency audit clean.", 5);
 export const mentionPost = makePost(dispatcher, "@human the docs rewrite is 60% done, draft at https://example.com/docs-draft", 3);
+export const markdownPost = makePost(
+  dispatcher,
+  "**slugify + wordCount merged**\n\nTwo silent simple-lane workers built slugify and wordCount in parallel. Both branches are merged into main, `npm test` passes (11 of 11).\n\n**Changes**\n- `slugify.js` + `slugify.test.js` (6 tests)\n- `wordcount.js` + `wordcount.test.js` (5 tests)\n\n> Connectivity check refused once; no retry. Ping @human if needed.\n\nSee the [scratch repo](https://example.com/sample-project) for details.\n\n```\n* 1111111 Merge branch feed-work\n* 2222222 Initial scratch repo\n```\n",
+  1,
+);
+
 const question = makePost(human, "Hey @dispatcher what's the status of the docs rewrite?", 4);
 
-export const feedPosts: ReadonlyArray<Post> = [mentionPost, digest, question, rootPost];
+export const feedPosts: ReadonlyArray<Post> = [markdownPost, mentionPost, digest, question, rootPost];
 
 export const notifications: ReadonlyArray<Notification> = [
   { id: "n1", kind: "mention", post: mentionPost, read: false, createdAt: mentionPost.createdAt },
@@ -143,7 +149,14 @@ export const fixtureLayer = (seed: FixtureSeed = defaultSeed, options: { readonl
       const seenReels = new Set(fixtureReels.filter((r) => r.seen).map((r) => r.media.id));
       const unread = () => items.filter((n) => !n.read).length;
       return FeedApi.of({
-        feed: Effect.sync(() => posts.filter((post) => post.parentId === null)),
+        feed: Effect.sync(() => posts.filter((post) => post.parentId === null).map(post => ({ post, activity: {
+          status: "Post" as const, owner: null, following: true, count: post.replyCount, updatedAt: post.createdAt, preview: null, workers: [], steps: [],
+        } }))),
+        pool: Effect.succeed({ primary: {kind: "codex", model: ""}, entries: [], jobs: [], running: 0, slots: 0,
+          pool: { mode: "auto", maxWorkers: 3, allowMixed: false, review: "auto", autoCleanup: true, entries: [] } }),
+        steerWorker: () => Effect.void,
+        stopWorker: () => Effect.void,
+        ask: () => Effect.succeed({ scope: "All projects", matches: [] }),
         thread: (id) =>
           Effect.suspend(() => {
             const node = findNode(thread, id);
@@ -159,7 +172,8 @@ export const fixtureLayer = (seed: FixtureSeed = defaultSeed, options: { readonl
             thread = insertReply(thread, stamped);
             return events.publish({ type: "post.created", post: stamped }).pipe(Effect.as(stamped));
           }),
-        notifications: Effect.sync(() => ({ notifications: items, unread: unread() })),
+        setAlerts: () => Effect.void,
+        notifications: Effect.sync(() => ({ mode: "all", notifications: items, unread: unread() })),
         markRead: (ids) =>
           Effect.suspend(() => {
             items = items.map((n) => (ids === undefined || ids.includes(n.id) ? { ...n, read: true } : n));
@@ -173,7 +187,9 @@ export const fixtureLayer = (seed: FixtureSeed = defaultSeed, options: { readonl
               ? Effect.fail(new FeedError({ reason: "No such author" }))
               : Effect.succeed({ author: found, posts: posts.filter((p) => p.authorId === found.id) });
           }),
+        config: Effect.succeed({ maxConcurrent: 3, agents: [] }),
         agents: Effect.sync((): AgentsRoster => ({ config: { maxConcurrent: 3, agents: [] }, agents: [] })),
+        models: Effect.succeed({ claude: [], grok: [], codex: [], agy: [] }),
         putAgents: (config) => Effect.succeed({ config, agents: [] }),
         addAgent: () => Effect.succeed({ config: { maxConcurrent: 3, agents: [] }, agents: [] }),
         patchAgent: () => Effect.succeed({ config: { maxConcurrent: 3, agents: [] }, agents: [] }),
@@ -182,6 +198,19 @@ export const fixtureLayer = (seed: FixtureSeed = defaultSeed, options: { readonl
         recall: (query) => Effect.sync((): RecallResult => ({ query, hits: [] })),
         remember: () => Effect.fail(new FeedError({ reason: "not in fixture" })),
         entity: () => Effect.fail(new FeedError({ reason: "not in fixture" })),
+        agentNotes: Effect.succeed([]),
+        setAgentNote: (handle, notes) => Effect.succeed({ handle, notes, updatedAt: new Date().toISOString() }),
+        sessions: Effect.succeed([]),
+        resetSession: () => Effect.fail(new FeedError({ reason: "not in fixture" })),
+        routines: Effect.succeed([]),
+        createRoutine: () => Effect.fail(new FeedError({ reason: "not in fixture" })),
+        patchRoutine: () => Effect.fail(new FeedError({ reason: "not in fixture" })),
+        deleteRoutine: () => Effect.void,
+        triggerRoutine: () => Effect.void,
+        saved: Effect.succeed([]), pinPost: () => Effect.void,
+        todos: Effect.succeed([]),
+        walkthroughs: Effect.succeed([]),
+        markWalkthroughSeen: () => Effect.void,
         reels: Effect.sync(() => ({ reels: fixtureReels.map((r) => ({ ...r, seen: seenReels.has(r.media.id) })) })),
         markReelSeen: (mediaId) =>
           Effect.suspend(() => {

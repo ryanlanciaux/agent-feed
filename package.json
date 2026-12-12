@@ -18,7 +18,11 @@
     "feed"
   ],
   "scripts": {
-    "dev": "concurrently -n api,web -c blue,green \"pnpm dev:api\" \"pnpm dev:web\"",
+    "demo": "node --disable-warning=ExperimentalWarning scripts/dev.ts --demo",
+    "onboard": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/onboard.ts",
+    "doctor": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/onboard.ts --check",
+    "dev": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/dev.ts",
+    "dev:ui": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/dev.ts --no-dispatch",
     "dev:web": "vite",
     "dev:api": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env --watch server/main.ts",
     "start:api": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/main.ts",
@@ -42,6 +46,7 @@
     "effect": "4.1.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "reladraw": "0.8.0",
     "remotion": "^4.0.548"
   },
   "devDependencies": {

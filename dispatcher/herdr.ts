@@ -1,7 +1,9 @@
+import { mediaInstructions, todoInstructions } from "./client.ts";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, resolve, sep } from "node:path";
+import { basename, dirname, resolve, sep } from "node:path";
+import { AGY_MODEL_RE, CLAUDE_MODELS, CODEX_MODELS, GROK_MODELS } from "../src/shared/agents.ts";
 import { USER_HANDLE, USER_NAME } from "../src/shared/api.ts";
 import { FeedClient } from "./client.ts";
 
@@ -20,13 +22,29 @@ export const bins = () => ({
   claude: process.env.FEED_CLAUDE_BIN ?? "claude",
 });
 
+/** Resolve a CLI binary: explicit env var > ~/.local/bin > /opt/homebrew/bin > PATH lookup. */
+export function resolveCliBin(envVar: string, name: string): string {
+  const fromEnv = process.env[envVar]?.trim();
+  if (fromEnv) return fromEnv;
+  const local = resolve(homedir(), ".local/bin", name);
+  if (existsSync(local)) return local;
+  const brew = `/opt/homebrew/bin/${name}`;
+  if (existsSync(brew)) return brew;
+  return name;
+}
+
+/** Whether agents launch in unattended / full-access mode (default true; set FEED_UNATTENDED=0 to disable). */
+export function isUnattended(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.FEED_UNATTENDED !== "0";
+}
+
 export function envInt(name: string, fallback: number): number {
   const n = Number(process.env[name]);
   return process.env[name] !== undefined && Number.isFinite(n) ? n : fallback;
 }
 
 export const stateDir = () => process.env.FEED_STATE_DIR ?? resolve(REPO, "data");
-export const projectsDir = () => resolve(process.env.FEED_PROJECTS_DIR ?? resolve(homedir(), "projects"));
+export const projectsDir = () => resolve((process.env.FEED_PROJECTS_DIR || "~/projects").replace(/^~(?=\/|$)/, homedir()));
 export const workspaceLabel = () => process.env.FEED_HERDR_WORKSPACE ?? "agent-feed";
 
 export interface RunResult {
@@ -60,10 +78,78 @@ export function guardArgv(model: string, claudeArgs: ReadonlyArray<string>): str
   return ["launch", "claude", "env", ...KEY_VARS.flatMap((k) => ["-u", k]), "claude", "--model", model, ...claudeArgs];
 }
 
+let warnedBuiltinGuard = false;
+
 export async function guard(model: string, claudeArgs: ReadonlyArray<string>): Promise<RunResult> {
-  const r = await run(bins().guard, guardArgv(model, claudeArgs), { timeoutMs: 60_000 });
+  const bin = bins().guard;
+  const explicit = Boolean(process.env.FEED_GUARD_BIN);
+  if (!explicit && !existsSync(bin)) {
+    if (!warnedBuiltinGuard) {
+      warnedBuiltinGuard = true;
+      console.warn(`[guard] ${bin} not found; using built-in model allowlist (API keys are scrubbed from agent env)`);
+    }
+    const m = model.trim();
+    if (!(CLAUDE_MODELS as ReadonlyArray<string>).includes(m)) {
+      const msg = `BUILTIN_GUARD REFUSED: claude model '${m}' is not in allowlist (${CLAUDE_MODELS.join(", ")})`;
+      console.error(`[guard] ${msg}`);
+      return { code: 64, stdout: "", stderr: msg };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  }
+  const r = await run(bin, guardArgv(model, claudeArgs), { timeoutMs: 60_000 });
   if (r.code !== 0) console.error(`[guard] REFUSED (exit ${r.code}) model=${model}: ${(r.stderr || r.stdout).trim()}`);
   return r;
+}
+
+export async function guardGrok(model: string): Promise<RunResult> {
+  const bin = bins().guard;
+  const explicit = Boolean(process.env.FEED_GUARD_BIN);
+  const m = model.trim() || "grok-4.6";
+  if (!explicit && !existsSync(bin)) {
+    if (!(GROK_MODELS as ReadonlyArray<string>).includes(m)) {
+      return { code: 64, stdout: "", stderr: `BUILTIN_GUARD REFUSED: grok model '${m}' not in allowlist (${GROK_MODELS.join(", ")})` };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  }
+  return run(bin, ["launch", "grok", "env", ...KEY_VARS.flatMap((k) => ["-u", k]), "grok", "-m", m], {
+    timeoutMs: 60_000,
+    env: scrubbedEnv(),
+  });
+}
+
+/** Binary names the guarded kinds must launch. A path whose basename differs is a wrapper, and is refused. */
+export const OFFICIAL_BINS = { codex: "codex", grok: "grok", agy: "agy" } as const;
+export type GuardedCliKind = keyof typeof OFFICIAL_BINS;
+
+const refusal = (msg: string): RunResult => ({ code: 64, stdout: "", stderr: `MODEL_GUARD REFUSED: ${msg}` });
+
+/** null when `bin` is the official binary for the kind; otherwise the reason it is refused (wrappers and renamed shims). */
+export function officialBinIssue(kind: GuardedCliKind, bin: string): string | null {
+  const name = OFFICIAL_BINS[kind];
+  return basename(bin) === name ? null : `${kind} must launch the official '${name}' binary, not '${bin}' (no wrappers)`;
+}
+
+/**
+ * Guard for the kinds that have no dedicated function: codex and agy. Same shape as guard/guardGrok: the external herdr-model-guard when installed,
+ * otherwise a built-in allowlist. Any kind this does not know is refused, so a new lane kind is never launched unguarded.
+ */
+export async function guardCli(kind: string, model: string, bin: string): Promise<RunResult> {
+  if (kind !== "codex" && kind !== "agy" && kind !== "grok") return refusal(`kind '${kind}' has no model guard and will not be launched`);
+  const wrapper = officialBinIssue(kind, bin);
+  if (wrapper) return refusal(wrapper);
+  const m = model.trim();
+  const guardBin = bins().guard;
+  if (!process.env.FEED_GUARD_BIN && !existsSync(guardBin)) {
+    if (kind === "codex" && !(CODEX_MODELS as ReadonlyArray<string>).includes(m)) return refusal(`codex model '${m}' not in allowlist (${CODEX_MODELS.filter(Boolean).join(", ")})`);
+    if (kind === "agy" && m !== "" && !AGY_MODEL_RE.test(m)) return refusal(`agy model '${m}' not allowed (CLI default, or a gemini-/claude- model)`);
+    if (kind === "grok") return guardGrok(m);
+    return { code: 0, stdout: "", stderr: "" };
+  }
+  if (kind === "grok") return guardGrok(m);
+  return run(guardBin, ["launch", kind, "env", ...KEY_VARS.flatMap((k) => ["-u", k]), OFFICIAL_BINS[kind], ...(m ? [kind === "agy" ? "--model" : "-m", m] : [])], {
+    timeoutMs: 60_000,
+    env: scrubbedEnv(),
+  });
 }
 
 export class HerdrError extends Error {
@@ -140,7 +226,12 @@ export interface OwnedAgent {
   createdAt: string;
   lastActive: string;
   /** Absent on records written before T3 support: those are hc or herdr agents. */
-  runtime?: "t3" | "hc";
+  runtime?: "session" | "t3" | "hc";
+  /** Persistent session DB id when runtime === "session". */
+  sessionId?: string;
+  /** True while a headless session turn is currently running. */
+  sessionBusy?: boolean;
+  sessionPid?: number;
   t3ThreadId?: string;
   t3Url?: string;
   t3ProjectId?: string;
@@ -219,6 +310,7 @@ export function subAgentPrompt(name: string, parentId: string, task: string): st
     ``,
     `Talk through the feed CLI (absolute path, your identity FEED_AS=${name} is already set):`,
     `- Read the thread for context: ${f} thread ${parentId}`,
+    mediaInstructions, todoInstructions,
     `- Post progress and results as nested replies: ${f} reply ${parentId} "..."`,
     `- Proactive top-level update, only when it stands on its own: ${f} post "..."`,
     `- When done, post your result last: ${f} reply ${parentId} --final "..." (your pane is closed after this)`,

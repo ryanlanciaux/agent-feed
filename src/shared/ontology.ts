@@ -81,6 +81,7 @@ export const MemorySnapshot = Schema.Struct({
 export type MemorySnapshot = typeof MemorySnapshot.Type;
 
 export const RememberRequest = Schema.Struct({
+  sourcePostId: Schema.optionalKey(Schema.String),
   type: EntityType,
   name: Schema.String.check(Schema.isMinLength(1)).check(Schema.isMaxLength(120)),
   summary: Schema.String.check(Schema.isMinLength(1)).check(Schema.isMaxLength(2000)),
@@ -110,6 +111,8 @@ export function aliasesForProject(name: string): string[] {
 
 /** Pick a single project when the query clearly names it. Conservative: unique best alias/name hit, or null. */
 export function matchProject(query: string, projects: ReadonlyArray<ProjectCatalogEntry>): ProjectCatalogEntry | null {
+  const selected = query.match(/^\[([^\]\n]+)\]\s/);
+  if (selected) return projects.find(p => p.name.toLowerCase() === selected[1]!.toLowerCase()) ?? null;
   const tokens = tokenize(query);
   if (!tokens.length || !projects.length) return null;
   const tokenSet = new Set(tokens);

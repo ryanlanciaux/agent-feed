@@ -1,11 +1,12 @@
 import type { AgentKind, AgentLiveStatus, AgentView, AgentsConfig, AgentsRoster, ConfiguredAgent } from "../src/shared/agents.ts";
-import { AgentsConfigError, parseAgentsConfig, runtimeFor } from "../src/shared/agents.ts";
+import { AgentsConfigError, parseAgentsConfig, runtimeFor, sessionScopeFor } from "../src/shared/agents.ts";
 import { loadAgentsConfig, watchAgentsConfig, writeAgentsConfig, type ConfigWatch } from "../dispatcher/config.ts";
 import { hcLs } from "../dispatcher/hc.ts";
 import { loadOwned } from "../dispatcher/herdr.ts";
 import { probeKind } from "../dispatcher/launch.ts";
 import type { FeedDb } from "./db.ts";
 import { HttpError } from "./db.ts";
+import type { SessionStore } from "./sessions.ts";
 
 const readinessCache = new Map<AgentKind, { at: number; result: Awaited<ReturnType<typeof probeKind>> }>();
 const READY_TTL_MS = 30_000;
@@ -22,7 +23,7 @@ export function clearReadinessCache(): void {
   readinessCache.clear();
 }
 
-export async function buildRoster(config: AgentsConfig): Promise<AgentsRoster> {
+export async function buildRoster(config: AgentsConfig, sessions?: SessionStore): Promise<AgentsRoster> {
   let terminals: Awaited<ReturnType<typeof hcLs>> = [];
   try {
     terminals = await hcLs();
@@ -38,8 +39,29 @@ export async function buildRoster(config: AgentsConfig): Promise<AgentsRoster> {
     }),
   );
   const owned = loadOwned();
+  const sessionStats = sessions ? sessions.statsByHandle() : new Map<string, { turns: number; lastSessionAt: string | null }>();
   const agents: AgentView[] = config.agents.map((agent) => {
     const effectiveRuntime = runtimeFor(agent, config);
+    const sStat = sessionStats.get(agent.handle);
+    if (effectiveRuntime === "session") {
+      const rec = owned[agent.handle];
+      const working = Boolean(rec && rec.runtime === "session" && rec.sessionBusy);
+      const r = ready.get(agent.kind) ?? { ok: true as const };
+      const status: AgentLiveStatus = !agent.enabled ? "offline" : !r.ok && r.needsLogin ? "needs_login" : working ? "working" : "idle";
+      return {
+        ...agent,
+        sessionScope: sessionScopeFor(agent),
+        effectiveRuntime,
+        sessionTurns: sStat?.turns ?? 0,
+        lastSessionAt: sStat?.lastSessionAt ?? null,
+        hcName: agent.handle,
+        hcAddress: null,
+        status,
+        needsLogin: !r.ok && r.needsLogin,
+        loginHint: !r.ok ? r.reason : null,
+        live: agent.enabled && r.ok,
+      };
+    }
     if (effectiveRuntime === "t3") {
       const rec = owned[agent.handle];
       const live = rec?.runtime === "t3";
@@ -47,6 +69,7 @@ export async function buildRoster(config: AgentsConfig): Promise<AgentsRoster> {
       return {
         ...agent,
         effectiveRuntime,
+        ...(sStat ? { sessionTurns: sStat.turns, lastSessionAt: sStat.lastSessionAt } : {}),
         hcName: agent.handle,
         hcAddress: null,
         status,
@@ -71,6 +94,7 @@ export async function buildRoster(config: AgentsConfig): Promise<AgentsRoster> {
     return {
       ...agent,
       effectiveRuntime,
+      ...(sStat ? { sessionTurns: sStat.turns, lastSessionAt: sStat.lastSessionAt } : {}),
       hcName: agent.handle,
       hcAddress: live ? (term?.address ?? null) : null,
       status,
@@ -95,6 +119,7 @@ export function patchAgent(config: AgentsConfig, handle: string, patch: Record<s
   const picked = pickPatch(patch);
   const next: ConfiguredAgent = { ...current, ...picked };
   if ("runtime" in patch && !picked.runtime) delete (next as { runtime?: unknown }).runtime;
+  if ("sessionScope" in patch && !picked.sessionScope) delete (next as { sessionScope?: unknown }).sessionScope;
   if ("cwd" in patch && !picked.cwd) delete (next as { cwd?: unknown }).cwd;
   const agents = config.agents.slice();
   if (next.handle !== handle) {
@@ -130,8 +155,13 @@ function pickPatch(patch: Record<string, unknown>): Partial<ConfiguredAgent> {
   bool("routable");
   const rt = patch.runtime;
   if (rt !== undefined && rt !== null && rt !== "") {
-    if (rt !== "t3" && rt !== "hc") throw new HttpError(400, "invalid runtime");
+    if (rt !== "session" && rt !== "t3" && rt !== "hc") throw new HttpError(400, "invalid runtime");
     out.runtime = rt;
+  }
+  const sc = patch.sessionScope;
+  if (sc !== undefined && sc !== null && sc !== "") {
+    if (sc !== "agent" && sc !== "thread") throw new HttpError(400, "invalid sessionScope");
+    out.sessionScope = sc;
   }
   return out;
 }

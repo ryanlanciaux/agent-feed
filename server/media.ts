@@ -86,7 +86,7 @@ export class MediaStore {
     if (!r) return null;
     const { media, file, mime } = this.toMedia(r);
     const path = resolve(this.dir, file);
-    if (!path.startsWith(resolve(this.dir) + "/") && path !== resolve(this.dir, file)) return null;
+    if (!path.startsWith(resolve(this.dir) + "/")) return null;
     if (!existsSync(path)) return null;
     return { media, file: path, mime };
   }

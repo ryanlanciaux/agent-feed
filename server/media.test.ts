@@ -125,3 +125,43 @@ test("reels list everything newest first with seen state; marking seen is idempo
     await app.close();
   }
 });
+
+test("mixed reply attachments survive source removal, appear on Home and support video seeking", async t => {
+  const { FeedClient } = await import("../dispatcher/client.ts");
+  const { rmSync, readFileSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "feed-gallery-"));
+  const app = createFeedApp({ dbPath: ":memory:", mediaDir: join(dir, "store"), memoryJobs: false });
+  t.after(async () => { await app.close(); rmSync(dir, { recursive: true }); });
+  await new Promise<void>(resolve => app.server.listen(0, "127.0.0.1", resolve));
+  const { port } = app.server.address() as { port: number };
+  const base = "http://127.0.0.1:" + port;
+  const client = new FeedClient(base);
+  const root = await client.createPost("Show me the result.");
+  const clip = tinyMp4(dir);
+  const bytes = readFileSync(clip);
+  const image = join(dir, "private name.png");
+  writeFileSync(image, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64"));
+  const opts = { parentId: root.id, as: "scout", final: true };
+  const reply = await client.createPost("Desktop and demo", opts, [image, clip]);
+  rmSync(clip);
+  const items = reply.media!;
+  assert.deepEqual(items.map(m => m.kind), ["image", "video"]);
+  assert.equal(reply.final, true);
+  assert.ok(!JSON.stringify(reply).includes("private name"));
+  assert.deepEqual((await client.thread(root.id)).node.replies[0]!.post.media, items);
+  const home = await (await fetch(base + "/api/activity")).json();
+  assert.deepEqual(home[0].activity.preview.media, items);
+  const url = base + items[1]!.url;
+  const part = await fetch(url, { headers: { range: "bytes=2-9" } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get("content-range"), "bytes 2-9/" + bytes.length);
+  assert.deepEqual(Buffer.from(await part.arrayBuffer()), bytes.subarray(2, 10));
+  assert.equal((await fetch(url, { headers: { range: "bytes=99999999-" } })).status, 416);
+  assert.equal((await fetch(url, { method: "HEAD" })).headers.get("accept-ranges"), "bytes");
+  assert.deepEqual((await (await fetch(base + "/api/reels")).json()).reels, []);
+  const invalid = join(dir, "bad.png");
+  writeFileSync(invalid, "<html>wrong format</html>");
+  await assert.rejects(client.createPost("Bad format", opts, [image, invalid]), /415/);
+  await assert.rejects(client.createPost("Silent", { ...opts, as: "scout~123" }, [image]), /403/);
+  assert.equal((await client.thread(root.id)).node.replies.length, 1);
+});

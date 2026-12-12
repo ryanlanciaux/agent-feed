@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { blockedStartupReason, isTrustFolderPrompt, keysForStartupDialog, parseHcStatus, resolveAgentCwd } from "./hc.ts";
+import { blockedStartupReason, isTrustFolderPrompt, keysForStartupDialog, kindCommand, parseHcStatus, resolveAgentCwd } from "./hc.ts";
 
 test("parseHcStatus accepts a 7501 record or a plain word", () => {
   assert.equal(parseHcStatus("working"), "working");
@@ -36,7 +36,7 @@ test("keysForStartupDialog continues Codex hooks review without trusting hooks",
 test("keysForStartupDialog allows the feed CLI in-conversation, and does not persist settings", () => {
   const screen = `
 Requesting permission for:
-   /home/user/agent-feed/bin/feed reply 0mx4vw61r00di --final "Hey @human!"
+   /home/user/agent-feed/bin/feed reply 0000000000001 --final "Hey @human!"
 
 Run this command?
 > 1. Yes, run command
@@ -114,5 +114,29 @@ test("resolveAgentCwd explains a missing FEED_PROJECTS_DIR", () => {
   } finally {
     if (prev === undefined) delete process.env.FEED_PROJECTS_DIR;
     else process.env.FEED_PROJECTS_DIR = prev;
+  }
+});
+
+test("kindCommand passes unattended flags for claude, grok, codex, and agy (and respects FEED_UNATTENDED=0)", () => {
+  const base = { handle: "w", name: "W", avatar: "🤖", color: "#fff", role: "Work", enabled: true, routable: true };
+  const env = { feedAs: "w", feedUrl: "http://127.0.0.1:5361", path: "/usr/bin" };
+  const prev = process.env.FEED_UNATTENDED;
+  try {
+    delete process.env.FEED_UNATTENDED;
+    assert.ok(kindCommand({ ...base, kind: "claude", model: "sonnet" }, "hi", env).includes("--dangerously-skip-permissions"));
+    assert.ok(kindCommand({ ...base, kind: "grok", model: "grok-4.6" }, "hi", env).includes("--always-approve"));
+    assert.ok(kindCommand({ ...base, kind: "codex", model: "" }, "hi", env).includes("--dangerously-bypass-approvals-and-sandbox"));
+    const agyCmd = kindCommand({ ...base, kind: "agy", model: "Gemini 4 Neon (Medium)" }, "hi", env);
+    assert.ok(agyCmd.includes("--dangerously-skip-permissions"));
+    assert.ok(agyCmd.includes("gemini-4-neon-medium"));
+
+    process.env.FEED_UNATTENDED = "0";
+    assert.ok(!kindCommand({ ...base, kind: "claude", model: "sonnet" }, "hi", env).includes("--dangerously-skip-permissions"));
+    assert.ok(!kindCommand({ ...base, kind: "grok", model: "grok-4.6" }, "hi", env).includes("--always-approve"));
+    assert.ok(!kindCommand({ ...base, kind: "codex", model: "" }, "hi", env).includes("--dangerously-bypass-approvals-and-sandbox"));
+    assert.ok(!kindCommand({ ...base, kind: "agy", model: "" }, "hi", env).includes("--dangerously-skip-permissions"));
+  } finally {
+    if (prev === undefined) delete process.env.FEED_UNATTENDED;
+    else process.env.FEED_UNATTENDED = prev;
   }
 });

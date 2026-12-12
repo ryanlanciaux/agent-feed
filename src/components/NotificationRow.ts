@@ -15,7 +15,7 @@ export interface NotificationRowOptions {
 export const NotificationRow = <M>(h: Html.H<M>, { notification, now, unread }: NotificationRowOptions) => {
   const { post } = notification;
   const author = post.author;
-  const action = notification.kind === "reply" ? "replied to your post" : "mentioned you";
+  const action = post.attention === "ask" ? "needs a decision" : post.attention === "failed" ? "reported a failure" : post.final ? "finished a task" : notification.kind === "reply" ? "replied to your post" : "mentioned you";
   return h.article
     .class(
       "relative flex gap-3 border-b border-border px-4 py-3 transition-colors hover:bg-hover",

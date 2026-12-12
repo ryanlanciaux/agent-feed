@@ -3,7 +3,7 @@ import { Case } from "@effect/ui/testing";
 import { Schema } from "effect";
 
 import { Post } from "../domain/Feed.ts";
-import { digest, FIXTURE_NOW, longPost, mentionPost, rootPost } from "../fixtures/feed.ts";
+import { digest, FIXTURE_NOW, longPost, markdownPost, mentionPost, rootPost } from "../fixtures/feed.ts";
 import { PostCard } from "./PostCard.ts";
 
 const PostCardDemo = Html.component({
@@ -29,6 +29,7 @@ export const PostCardCases = Case.make(PostCardDemo, {
   userPost: { props: { post: rootPost, variant: "feed", fresh: false, connector: false } },
   agentProactive: { props: { post: digest, variant: "feed", fresh: false, connector: false } },
   mentionsAndLinks: { props: { post: mentionPost, variant: "feed", fresh: false, connector: false } },
+  markdownRollup: { props: { post: markdownPost, variant: "feed", fresh: false, connector: false } },
   replyWithWhitespace: { props: { post: longPost, variant: "feed", fresh: false, connector: false } },
   fresh: { props: { post: digest, variant: "feed", fresh: true, connector: false } },
   ancestor: { props: { post: rootPost, variant: "ancestor", fresh: false, connector: true } },

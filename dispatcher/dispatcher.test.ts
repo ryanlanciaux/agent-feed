@@ -1,6 +1,6 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -56,7 +56,7 @@ function writeStub(name: string, body: string): string {
 const lines = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
 
 before(async () => {
-  dir = mkdtempSync(join(tmpdir(), "feed-dispatch-test-"));
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "feed-dispatch-test-")));
   log = join(dir, "calls.log");
   mkdirSync(join(dir, "projects/repo"), { recursive: true });
   mkdirSync(join(dir, "outside"), { recursive: true });
@@ -68,6 +68,7 @@ before(async () => {
     FEED_HERDR_BIN: writeStub("herdr", STUB_HERDR),
     FEED_STATE_DIR: join(dir, "state"),
     FEED_PROJECTS_DIR: join(dir, "projects"),
+    FEED_AGENTS_CONFIG: join(import.meta.dirname, "..", "agents.example.json"),
     ANTHROPIC_API_KEY: "sk-should-be-scrubbed",
     ANTHROPIC_BASE_URL: "http://should-be-scrubbed",
   });
@@ -117,7 +118,7 @@ test("decideRoute: forward only to a live owned sub-agent", async () => {
   assert.equal(decideRoute(null, reg, true).kind, "dispatch");
 });
 
-test("guard refusal: claude is never launched and nothing is posted", async () => {
+test("guard refusal: no launch and a safe, actionable failure", async () => {
   writeFileSync(join(dir, "refuse"), "");
   const p = await client.createPost("please help");
   const d = new Dispatcher({ client, log: quiet });
@@ -125,7 +126,8 @@ test("guard refusal: claude is never launched and nothing is posted", async () =
   await d.idle();
   assert.ok(lines().some((l) => l.startsWith("guard launch claude env -u ANTHROPIC_API_KEY")));
   assert.ok(!lines().some((l) => l.startsWith("claude ")), "claude must not run");
-  assert.deepEqual(await dispatcherReplies(p.id), []);
+  assert.match((await dispatcherReplies(p.id))[0]!, /pnpm run doctor/);
+  assert.equal(((await client.thread(p.id)).node.replies[0]!.post as FeedPost).attention, "failed");
   assert.equal((await client.profile("dispatcher"))!.author.status, "idle");
 });
 
@@ -311,4 +313,202 @@ test("describeHerdrCliError points at a stopped herdr server", () => {
   const other = describeHerdrCliError(["tab", "create"], { code: 1, stdout: "", stderr: "boom" }, "busy");
   assert.match(other, /herdr tab create failed: boom/);
   assert.doesNotMatch(other, /herdr server is not running/);
+});
+
+test("diagram walkthroughs use the bundled skill read-only and persist interactive steps on the reply", async () => {
+  const old = process.env.FEED_CODEX_BIN;
+  process.env.FEED_CODEX_BIN = writeStub("codex", `#!/usr/bin/env node
+const fs = require("node:fs");
+const prompt = fs.readFileSync(0, "utf8");
+if (!process.argv.includes("read-only") || !prompt.includes("draft syncing")) process.exit(1);
+const sample = prompt.slice(prompt.indexOf("// @title How a saved draft")).split("\\n\\n")[0];
+const text = prompt.includes("renderer rejected") ? sample : "invalid first attempt";
+console.log(JSON.stringify({ type:"item.completed", item:{ type:"agent_message", text } }));
+`);
+  try {
+    const d = new Dispatcher({ client, log: quiet, getConfig: () => ({
+      agents: [], maxConcurrent: 2, dispatcher: { kind: "codex", model: "gpt-6.3-astra" },
+    }) });
+    const send = async (body: string, parentId?: string) => {
+      const post = await client.createPost(body, { parentId });
+      d.enqueue(post);
+      await d.idle();
+      return (await client.thread(post.id)).node.replies[0]!.post;
+    };
+    const question = await send("Show me how this works");
+    assert.match(question.body, /which feature/);
+    const reply = await send("draft syncing", question.id);
+    const steps = (await client.thread(reply.id)).node.post.explainer?.steps;
+    assert.equal(steps?.length, 3, reply.body);
+    assert.match(steps![1]!.svg!, /Pending draft/);
+    assert.doesNotMatch(steps![2]!.svg!, /Pending draft/);
+    assert.match(steps![2]!.svg!, /Editor/);
+    const agent = await client.createPost("I finished draft syncing", { as: "helper" });
+    assert.match((await send("Give me a diagram of this")).body, /which feature/);
+    assert.equal((await send("Give me a diagram of this", agent.id)).explainer?.kind, "walkthrough");
+    assert.equal((await send("Draw a diagram of draft syncing")).explainer?.kind, "walkthrough");
+    const result = await send("Please show me how this works!", agent.id);
+    assert.equal(result.explainer?.kind, "walkthrough");
+    assert.equal((await send("For draft syncing, show me how this works")).explainer?.kind, "walkthrough");
+  } finally {
+    if (old === undefined) delete process.env.FEED_CODEX_BIN;
+    else process.env.FEED_CODEX_BIN = old;
+  }
+});
+
+test("restart flags a progress-only turn once, without replaying work or disturbing results", async () => {
+  const progress = await client.createPost("make the edit");
+  const done = await client.createPost("already finished");
+  const question = await client.createPost("needs a decision");
+  await client.createPost("Started", { parentId: progress.id, as: "dispatcher" });
+  await client.createPost("Finished", { parentId: done.id, as: "helper", final: true });
+  await client.createPost("Which one?", { parentId: question.id, as: "helper", attention: "ask" });
+  const state = join(dir, "state");
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, "dispatcher-state.json"), JSON.stringify({
+    since: progress.createdAt, inflight: [progress.id, done.id, question.id], handled: [],
+  }));
+  for (let i = 0; i < 2; i++) {
+    const d = new Dispatcher({ client, log: quiet });
+    await d.catchUp();
+    await d.idle();
+  }
+  const replies = (await client.thread(progress.id)).node.replies;
+  assert.equal(replies.length, 2);
+  assert.equal((replies[1]!.post as FeedPost).attention, "failed");
+  assert.deepEqual(await dispatcherReplies(done.id), []);
+  assert.deepEqual(await dispatcherReplies(question.id), []);
+  assert.deepEqual(lines(), []);
+});
+
+test("pause bypasses a full queue, cancels the CLI and resume starts from the same thread", async () => {
+  const prior = process.env.FEED_CODEX_BIN;
+  const marker = join(dir, "running-turn");
+  process.env.FEED_CODEX_BIN = writeStub("codex", `#!/usr/bin/env node
+const fs = require("node:fs");
+const prompt = fs.readFileSync(0, "utf8");
+if (prompt.includes("Current request: Resume the paused task")) {
+  console.log(JSON.stringify({type:"item.completed", item:{type:"agent_message",text:"Resumed"}}));
+} else {
+  fs.writeFileSync(${JSON.stringify(marker)}, "ready");
+  setTimeout(() => process.exit(2), 7000);
+}`);
+  try {
+    const d = new Dispatcher({ client, log: quiet, concurrency: 1, getConfig: () => ({
+      agents: [], maxConcurrent: 2, dispatcher: { kind: "codex", model: "gpt-6.3-astra" },
+    }) });
+    const root = await client.createPost("start slow work");
+    d.enqueue(root);
+    for (let i = 0; !existsSync(marker) && i < 150; i++) await new Promise(r => setTimeout(r, 20));
+    assert.ok(existsSync(marker));
+    const pause = await client.createPost("/pause @dispatcher", { parentId: root.id });
+    d.enqueue(pause);
+    await d.idle();
+    const ack = (await client.thread(pause.id)).node.replies[0]!.post;
+    assert.match(ack.body, /^Paused/);
+    assert.deepEqual(await dispatcherReplies(root.id), []);
+    const resume = await client.createPost("/resume @dispatcher", { parentId: ack.id });
+    d.enqueue(resume);
+    await d.idle();
+    assert.deepEqual(await dispatcherReplies(resume.id), ["Resumed"]);
+  } finally {
+    if (prior === undefined) delete process.env.FEED_CODEX_BIN;
+    else process.env.FEED_CODEX_BIN = prior;
+  }
+});
+
+test("recovery reads beyond the profile limit, skips lists and checkpoints completed work", async () => {
+  const d = new Dispatcher({ client, dry: true, log: quiet });
+  const first = await client.createPost("first missed task");
+  const list = await client.createPost("My todo list: Fix drafts, check syncing");
+  for (let i = 0; i < 101; i++) await client.createPost("missed task " + i);
+  const last = await client.createPost("last missed task");
+  await d.catchUp();
+  await d.idle();
+  await d.catchUp();
+  const restarted = new Dispatcher({ client, dry: true, log: quiet });
+  await restarted.catchUp();
+  await restarted.idle();
+  assert.equal((await dispatcherReplies(first.id)).length, 1);
+  assert.equal((await dispatcherReplies(last.id)).length, 1);
+  assert.deepEqual(await dispatcherReplies(list.id), []);
+  assert.equal(JSON.parse(readFileSync(join(dir, "state/dispatcher-state.json"), "utf8")).cursor, last.id);
+});
+
+test("lost API acknowledgements stay recoverable without repeating the task", async () => {
+  const d = new Dispatcher({ client, dry: true, log: quiet });
+  const post = await client.createPost("unconfirmed");
+  const send = client.createPost;
+  try {
+    client.createPost = async () => { throw new Error("offline"); };
+    d.enqueue(post);
+    await d.idle();
+    assert.equal(d.isHandled(post.id), false);
+  } finally { client.createPost = send; }
+  await d.catchUp();
+  await d.catchUp();
+  const responses = (await client.thread(post.id)).node.replies;
+  assert.equal(responses.length, 1);
+  assert.equal((responses[0]!.post as FeedPost).attention, "failed");
+  assert.equal(d.isHandled(post.id), true);
+});
+
+test("a damaged state file is preserved and stops startup", () => {
+  const state = join(dir, "state");
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, "dispatcher-state.json"), "{");
+  assert.throws(() => new Dispatcher({ client, log: quiet }), /Restore/);
+  assert.equal(readFileSync(join(state, "dispatcher-state.json"), "utf8"), "{");
+});
+
+test("dispatcher lease excludes another owner and stale heartbeats report offline", async () => {
+  const { claimDispatcher, dispatcherStatus } = await import("./health.ts");
+  const lease = claimDispatcher();
+  try {
+    lease.beat("online");
+    assert.equal(dispatcherStatus(), "online");
+    assert.throws(() => claimDispatcher(), /already owns/);
+    writeFileSync(join(dir, "state/dispatcher-live.json"), JSON.stringify({ pid: process.pid, mode: "online", at: 0 }));
+    assert.equal(dispatcherStatus(), "offline");
+  } finally { lease.close(); }
+  const next = claimDispatcher();
+  next.beat("dry");
+  assert.equal(dispatcherStatus(), "dry");
+  next.close();
+  assert.equal(dispatcherStatus(), "offline");
+});
+
+test("shutdown interrupts a primary, preserves queued work and reports the interruption only once", async () => {
+  const prior = process.env.FEED_CODEX_BIN;
+  const marker = join(dir, "shutdown-turn");
+  process.env.FEED_CODEX_BIN = writeStub("codex", `#!/usr/bin/env node
+require("node:fs").readFileSync(0);
+require("node:fs").writeFileSync(${JSON.stringify(marker)}, "started");
+setTimeout(() => process.exit(2), 9000);`);
+  try {
+    const d = new Dispatcher({ client, log: quiet, runTimeoutMs: 120000, getConfig: () => ({
+      maxConcurrent: 1, agents: [], dispatcher: { kind: "codex", model: "" },
+    }) });
+    const first = await client.createPost("slow shutdown");
+    const queued = await client.createPost("next request");
+    d.enqueue(first);
+    d.enqueue(queued);
+    for (let i = 0; !existsSync(marker) && i < 150; i++) await new Promise(r => setTimeout(r, 20));
+    assert.ok(existsSync(marker));
+    const state = JSON.parse(readFileSync(join(dir, "state/dispatcher-state.json"), "utf8"));
+    assert.ok(state.deadlines[first.id] > Date.now());
+    await d.shutdown();
+    assert.equal(d.isHandled(first.id), false);
+    assert.deepEqual(await dispatcherReplies(queued.id), []);
+    const restart = new Dispatcher({ client, log: quiet, dry: true });
+    await restart.catchUp();
+    await restart.idle();
+    await restart.catchUp();
+    assert.equal((await dispatcherReplies(first.id)).length, 1);
+    assert.match((await dispatcherReplies(first.id))[0]!, /stopped before confirming/);
+    assert.match((await dispatcherReplies(queued.id))[0]!, /dry-run/);
+  } finally {
+    if (prior === undefined) delete process.env.FEED_CODEX_BIN;
+    else process.env.FEED_CODEX_BIN = prior;
+  }
 });

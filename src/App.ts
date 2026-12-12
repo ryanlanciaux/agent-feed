@@ -1,3 +1,5 @@
+import { GetPool } from "./queries/Pool.ts";
+import { GetSaved, PinPost } from "./queries/Saved.ts";
 import { Component, Head, Router, Subscription, UiSchema } from "@effect/ui";
 import { Html, HtmlHead } from "@effect/ui/html";
 import { Layer, Schema, Stream } from "effect";
@@ -8,19 +10,29 @@ import { Composer } from "./components/Composer.ts";
 import { Icon, type IconName } from "./components/Icon.ts";
 import { Avatar } from "./components/Avatar.ts";
 import type { Author } from "./domain/Feed.ts";
+import { SavedPage } from "./pages/SavedPage.ts";
+import { GetTodos } from "./queries/Todos.ts";
+import { WalkthroughsPage } from "./pages/WalkthroughsPage.ts";
+import { GetWalkthroughs } from "./queries/Walkthroughs.ts";
 import { HomePage } from "./pages/HomePage.ts";
 import { NotificationsPage } from "./pages/NotificationsPage.ts";
 import { ThreadPage } from "./pages/post/ThreadPage.ts";
 import { AgentsSettingsPage } from "./pages/settings/AgentsSettingsPage.ts";
 import { MemoryPage } from "./pages/memory/MemoryPage.ts";
+import { RoutinesPage } from "./pages/routines/RoutinesPage.ts";
 import { ReelsPage } from "./pages/reels/ReelsPage.ts";
 import { ProfilePage } from "./pages/u/ProfilePage.ts";
+import { GetAgentNotes } from "./queries/GetAgentNotes.ts";
+import { GetFeed } from "./queries/GetFeed.ts";
 import { GetAgents } from "./queries/GetAgents.ts";
+import { GetModels } from "./queries/GetModels.ts";
 import { GetMemory } from "./queries/GetMemory.ts";
 import { GetReels } from "./queries/GetReels.ts";
+import { GetRoutines } from "./queries/GetRoutines.ts";
+import { GetSessions } from "./queries/GetSessions.ts";
 import { GetAuthors } from "./queries/GetAuthors.ts";
 import { GetNotifications } from "./queries/GetNotifications.ts";
-import { AppRoute, agentsSettingsHref, homeHref, memoryHref, reelsHref, notificationsHref, postHref, profileHref } from "./routes.ts";
+import { AppRoute, agentsSettingsHref, homeHref, memoryHref, routinesHref, reelsHref, notificationsHref, postHref, profileHref } from "./routes.ts";
 import { FeedApi } from "./services/FeedApi.ts";
 import { FeedEvents } from "./services/FeedEvents.ts";
 import { USER_HANDLE } from "./shared/api.ts";
@@ -128,6 +140,7 @@ const AppNoDeps = Html.component({
       { label: "Home", href: homeHref, icon: "home", active: route._tag === "Home", badge: 0 },
       { label: "Notifications", href: notificationsHref, icon: "bell", active: route._tag === "Notifications", badge: unread },
       { label: "Agents", href: agentsSettingsHref, icon: "gear", active: route._tag === "AgentsSettings", badge: 0 },
+      { label: "Routines", href: routinesHref, icon: "routines", active: route._tag === "Routines", badge: 0 },
       { label: "Memory", href: memoryHref, icon: "memory", active: route._tag === "Memory", badge: 0 },
       { label: "Reels", href: reelsHref, icon: "reels", active: route._tag === "Reels", badge: 0 },
       {
@@ -145,6 +158,9 @@ const AppNoDeps = Html.component({
       Profile: (route) => ProfilePage(h, { key: AppRoute.printPath(route), props: { handle: route.params.handle, now: model.now } }),
       AgentsSettings: (route) => AgentsSettingsPage(h, { key: AppRoute.printPath(route), props: {} }),
       Memory: (route) => MemoryPage(h, { key: AppRoute.printPath(route), props: {} }),
+      Routines: (route) => RoutinesPage(h, { key: AppRoute.printPath(route), props: {} }),
+      Saved: route => SavedPage(h, { key: AppRoute.printPath(route), props: {} }),
+      Walkthroughs: route => WalkthroughsPage(h, { key: AppRoute.printPath(route), props: { now: model.now } }),
       Reels: (route) => ReelsPage(h, { key: AppRoute.printPath(route), props: {} }),
       NotFound: () =>
         h.div.class("px-8 py-16 text-center").children(
@@ -198,7 +214,7 @@ const AppNoDeps = Html.component({
         .class("fixed inset-x-0 bottom-0 z-30 flex border-t border-border bg-black/85 backdrop-blur-md sm:hidden")
         .attr("aria-label", "Primary mobile")
         .children(nav.map((item) => BottomNavLink(h, item))),
-      h.button
+      route._tag !== "Post" && h.button
         .class("fixed right-4 bottom-20 z-30 flex size-14 items-center justify-center rounded-full bg-accent text-white shadow-lg sm:hidden")
         .attrs({ type: "button", "aria-label": "Post" })
         .on("click", AppMessage.ClickedPost())
@@ -221,7 +237,7 @@ const AppNoDeps = Html.component({
             Composer(h, {
               key: "dialog",
               props: { parentId: null, placeholder: "What's happening?", submitLabel: "Post", user, variant: "main", autoFocus: true },
-              onEmit: {
+              onEmit: { SelectedProject: () => undefined,
                 Posted: ({ post }) => AppMessage.PostedFromDialog({ id: post.id }),
                 RequestedClose: () => AppMessage.ClosedPostDialog(),
               },
@@ -243,7 +259,22 @@ const AppNoDeps = Html.component({
   },
 });
 
-export const AppServices = Layer.mergeAll(GetAuthors.layer, GetNotifications.layer, GetAgents.layer, GetMemory.layer, GetReels.layer).pipe(
+export const AppServices = Layer.mergeAll(
+  GetAuthors.layer,
+  GetNotifications.layer,
+  GetAgents.layer,
+  GetFeed.layer,
+  GetWalkthroughs.layer,
+  GetTodos.layer,
+  GetPool.layer,
+  GetSaved.layer, PinPost.layer,
+  GetModels.layer,
+  GetMemory.layer,
+  GetAgentNotes.layer,
+  GetSessions.layer,
+  GetRoutines.layer,
+  GetReels.layer,
+).pipe(
   Layer.provideMerge(Layer.mergeAll(FeedApi.layerHttp, FeedEvents.layerBrowser)),
 );
 

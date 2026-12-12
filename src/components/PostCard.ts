@@ -1,15 +1,24 @@
+import { controlLabel } from "../shared/controls.ts";
+import type { Activity } from "../shared/activity.ts";
+import { ActivitySummary } from "./Activity.ts";
 import type { Html } from "@effect/ui/html";
 
-import { isAgent, type Post, relativeTime, tokenizeBody } from "../domain/Feed.ts";
+import { isAgent, type Post, relativeTime } from "../domain/Feed.ts";
 import { postHref, profileHref } from "../routes.ts";
 import { AgentBadge, Avatar } from "./Avatar.ts";
+import { PostContent } from "./ReplyBlocks.ts";
 import { Icon } from "./Icon.ts";
-import { ReelPlayer, firstReel } from "./ReelMedia.ts";
+import { PostBody } from "./PostMarkdown.ts";
+
+
+export { PostBody };
 
 export type PostCardVariant = "feed" | "ancestor" | "focus" | "reply";
 
 export interface PostCardOptions<M> {
   readonly post: Post;
+  readonly activity?: Activity;
+  readonly showParent?: boolean;
   readonly now: number;
   readonly variant: PostCardVariant;
   readonly fresh?: boolean | undefined;
@@ -21,26 +30,6 @@ export interface PostCardOptions<M> {
 }
 
 const linkClass = "pointer-events-auto relative z-10";
-
-export const PostBody = <M>(h: Html.H<M>, body: string, className: string) =>
-  h.div.class("whitespace-pre-wrap break-words", className).children(
-    tokenizeBody(body).map((token) => {
-      switch (token._tag) {
-        case "Text":
-          return token.text;
-        case "Mention":
-          return h.a
-            .class(linkClass, "text-accent hover:underline")
-            .attr("href", profileHref(token.handle))
-            .children(`@${token.handle}`);
-        case "Url":
-          return h.a
-            .class(linkClass, "text-accent hover:underline")
-            .attrs({ href: token.url, target: "_blank", rel: "noopener noreferrer" })
-            .children(token.url.replace(/^https?:\/\//, ""));
-      }
-    }),
-  );
 
 const AuthorLine = <M>(h: Html.H<M>, post: Post, now: number) =>
   h.div.class("flex min-w-0 items-center gap-1 text-[15px] leading-5").children(
@@ -71,7 +60,7 @@ const ReplyAction = <M>(h: Html.H<M>, options: PostCardOptions<M>) => {
   const { post } = options;
   const content = [
     h.span.class("rounded-full p-2 transition-colors group-hover/reply:bg-accent/10").children(Icon(h, "reply", "size-[18px]")),
-    h.span.class("text-[13px] tabular-nums").children(post.replyCount > 0 ? String(post.replyCount) : ""),
+    h.span.class("text-[13px] tabular-nums").children(options.activity ? "Reply" : post.replyCount > 0 ? String(post.replyCount) : ""),
   ];
   const label = `Reply${post.replyCount > 0 ? ` (${post.replyCount} ${post.replyCount === 1 ? "reply" : "replies"})` : ""}`;
   const base = "group/reply -ml-2 flex items-center gap-0.5 text-muted-foreground transition-colors hover:text-accent";
@@ -86,6 +75,7 @@ const ReplyAction = <M>(h: Html.H<M>, options: PostCardOptions<M>) => {
 
 export const PostCard = <M>(h: Html.H<M>, options: PostCardOptions<M>) => {
   const { post, now, variant } = options;
+  const body = post.parentId && post.author.kind === "user" ? controlLabel(post.body) : post.body;
   if (variant === "focus") {
     return h.article
       .class("px-4 pt-3", options.fresh === true && "fresh-post")
@@ -105,8 +95,7 @@ export const PostCard = <M>(h: Html.H<M>, options: PostCardOptions<M>) => {
           ),
         ),
         h.div.class("mt-3").children(ReplyingTo(h, post)),
-        PostBody(h, post.body, "mt-1 text-[17px] leading-6"),
-        firstReel(post) && ReelPlayer(h, { key: firstReel(post)!.id, props: { media: firstReel(post)!, postId: post.id, variant: "inline" } }),
+        PostContent(h, post, body, true),
         h.div
           .class("mt-4 border-b border-border pb-4 text-[15px] text-muted-foreground")
           .children(
@@ -143,10 +132,11 @@ export const PostCard = <M>(h: Html.H<M>, options: PostCardOptions<M>) => {
       ),
       h.div.class("pointer-events-none relative z-10 min-w-0 flex-1 pb-2").children(
         AuthorLine(h, post, now),
-        variant !== "reply" && ReplyingTo(h, post),
-        PostBody(h, post.body, "mt-0.5 text-[15px] leading-5"),
-        firstReel(post) && ReelPlayer(h, { key: firstReel(post)!.id, props: { media: firstReel(post)!, postId: post.id, variant: "inline" } }),
-        h.div.class("mt-1 flex items-center").children(ReplyAction(h, options)),
+        (variant !== "reply" || options.showParent) && ReplyingTo(h, post),
+        PostContent(h, post, body, false),
+        options.activity && options.activity.status !== "Post" && ActivitySummary(h, options.activity, now),
+        h.div.class("mt-1 flex items-center gap-4").children(ReplyAction(h, options),
+          options.activity && h.a.class(linkClass, "text-[13px] text-muted-foreground hover:text-accent").attr("href", postHref(post.id)).children("Open thread →")),
       ),
     );
 };

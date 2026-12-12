@@ -273,3 +273,29 @@ test("stepTask and workingDiff: untracked files show up, size is capped", () => 
   assert.match(task, /```diff\n\+x\n```/);
   assert.match(task, /Reply under post pp/);
 });
+
+test("hold survives restart and release passes the prior result to the next agent", async () => {
+  const d = dispatcher();
+  await ask(d, "@coder add hello.txt and @reviewer review it");
+  const plan = loadPlans()[0]!;
+  await ask(d, "/hold @dispatcher", plan.planPostId);
+  fake.finish("mcp:t1", "Important context for review");
+  await d.pulse();
+  const next = dispatcher();
+  await next.pulse();
+  assert.equal(loadPlans()[0]!.steps[1]!.status, "pending");
+  await ask(next, "/release @dispatcher", plan.planPostId);
+  assert.equal(loadPlans()[0]!.steps[1]!.status, "running");
+  assert.equal(loadPlans()[0]!.steps[0]!.result, "Important context for review");
+});
+
+test("explicit handoff overrides a reply to the previous agent", async () => {
+  const d = dispatcher();
+  const root = await client.createPost("design a small feature");
+  const prior = await client.createPost("Hand off to @coder? Implement the design.", { parentId: root.id, as: "reviewer", attention: "ask" });
+  await ask(d, "/handoff @coder keep scope small", prior.id);
+  assert.deepEqual(Object.keys(loadOwned()), ["coder"]);
+  const prompt = fake.threads.get("mcp:t1")!.messages[0]!.text;
+  assert.match(prompt, /Implement the design/);
+  assert.match(prompt, /keep scope small/);
+});

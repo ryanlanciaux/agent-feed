@@ -10,8 +10,34 @@ coverage/
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite*-wal
+*.sqlite*-shm
+*.sqlite*-journal
+*.pem
+*.p12
+*.pfx
+*.key
+.envrc
+.npmrc
+*.local.json
 data/*
 !data/.gitkeep
+
+# Local planning documents and scratch notes. Keep the application's plan source and tests.
+/[Pp]lans/
+/.plans/
+/docs/[Pp]lans/
+/notes/
+/.notes/
+/.claude/plans/
+/.codex/plans/
+/[Pp][Ll][Aa][Nn]*.md
+/[Tt][Oo][Dd][Oo]*.md
+/[Nn][Oo][Tt][Ee][Ss]*.md
+/plan-*.json
 
 # Local config. agents.json is seeded from agents.example.json on first run.
 .env

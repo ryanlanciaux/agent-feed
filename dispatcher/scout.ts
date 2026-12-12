@@ -1,7 +1,9 @@
+import { effectiveDispatcher } from "../src/shared/agents.ts";
 import { USER_NAME } from "../src/shared/api.ts";
-import { runClaude } from "./claude.ts";
 import { FeedClient } from "./client.ts";
+import { loadAgentsConfig } from "./config.ts";
 import { FEED_BIN, projectsDir } from "./herdr.ts";
+import { runSessionTurn } from "./session-driver.ts";
 
 export function scoutPrompt(hours = 6): string {
   const f = FEED_BIN;
@@ -17,10 +19,19 @@ export function scoutPrompt(hours = 6): string {
 
 export async function runScout(client = new FeedClient()): Promise<void> {
   const startedAt = new Date().toISOString();
-  const run = await runClaude({
-    model: "sonnet",
+  let config;
+  try {
+    config = loadAgentsConfig();
+  } catch {
+    config = undefined;
+  }
+  const disp = effectiveDispatcher(config);
+  const model = disp.kind === "claude" ? "sonnet" : disp.model;
+  const run = await runSessionTurn({
+    kind: disp.kind,
+    model,
     prompt: scoutPrompt(Number(process.env.FEED_SCOUT_HOURS ?? 6)),
-    allowedTools: [`Bash(${FEED_BIN}:*)`, "Read", "Grep", "Glob", "Bash(git -C:*)", "Bash(git log:*)"],
+    ...(disp.kind === "claude" ? { allowedTools: [`Bash(${FEED_BIN}:*)`, "Read", "Grep", "Glob", "Bash(git -C:*)", "Bash(git log:*)"] } : {}),
     feedAs: "scout",
     feedUrl: client.base,
     timeoutMs: 10 * 60_000,

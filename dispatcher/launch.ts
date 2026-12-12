@@ -1,3 +1,4 @@
+import { mediaInstructions, todoInstructions } from "./client.ts";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -5,8 +6,9 @@ import type { AgentKind, AgentsConfig, ConfiguredAgent } from "../src/shared/age
 import { agentByHandle } from "../src/shared/agents.ts";
 import { FeedClient, formatThread } from "./client.ts";
 import { blockedStartupReason, hcGet, hcKillOwned, hcReadScreen, hcRun, hcSend, hcWaitReady, kindCommand, resolveAgentCwd, type HcStatus, type HcTerminal } from "./hc.ts";
-import { FEED_BIN, KEY_VARS, REPO, bins, envInt, guard, loadOwned, run, saveOwned, scrubbedEnv, updateOwned, type OwnedAgent, type SpawnModel } from "./herdr.ts";
+import { FEED_BIN, KEY_VARS, REPO, bins, envInt, guard, guardGrok, loadOwned, resolveCliBin, run, saveOwned, scrubbedEnv, updateOwned, type OwnedAgent, type SpawnModel } from "./herdr.ts";
 import { USER_HANDLE, USER_NAME } from "../src/shared/api.ts";
+import { orchestrationPrompt } from "./workers.ts";
 
 export type KindReadiness = { ok: true } | { ok: false; needsLogin: boolean; reason: string };
 
@@ -18,43 +20,72 @@ export async function probeKind(kind: AgentKind): Promise<KindReadiness> {
     return { ok: true };
   }
   if (kind === "grok") {
-    const g = await run(bins().guard, ["launch", "grok", "env", ...KEY_VARS.flatMap((k) => ["-u", k]), "grok", "-m", "grok-4.6"], { timeoutMs: 60_000, env });
+    const g = await guardGrok("grok-4.6");
     if (g.code !== 0) return { ok: false, needsLogin: /login|oidc|NOT_SUBSCRIPTION/i.test(g.stderr + g.stdout), reason: (g.stderr || g.stdout).trim() || "grok model-guard refused" };
     return { ok: true };
   }
   if (kind === "codex") {
-    const bin = process.env.FEED_CODEX_BIN ?? resolve(homedir(), ".local/bin/codex");
-    if (!existsSync(bin)) return { ok: false, needsLogin: true, reason: "codex CLI is not installed" };
+    const bin = resolveCliBin("FEED_CODEX_BIN", "codex");
+    if (bin.includes("/") && !existsSync(bin)) return { ok: false, needsLogin: true, reason: "codex CLI is not installed" };
     const r = await run(bin, ["login", "status"], { timeoutMs: 20_000, env });
     const out = `${r.stdout}\n${r.stderr}`;
     if (r.code === 0 && /logged in/i.test(out)) return { ok: true };
+    if (/ENOENT/i.test(out)) return { ok: false, needsLogin: true, reason: "codex CLI is not installed" };
     return { ok: false, needsLogin: true, reason: "codex is not logged in. Run: codex login" };
   }
-  const bin = process.env.FEED_AGY_BIN ?? resolve(homedir(), ".local/bin/agy");
-  if (!existsSync(bin)) return { ok: false, needsLogin: true, reason: "agy CLI is not installed at ~/.local/bin/agy" };
+  const bin = resolveCliBin("FEED_AGY_BIN", "agy");
+  if (bin.includes("/") && !existsSync(bin)) return { ok: false, needsLogin: true, reason: "agy CLI is not installed" };
   return { ok: true };
 }
 
-export function configuredPrompt(agent: ConfiguredAgent, postId: string, threadText: string, task?: string): string {
+export interface AgentPromptMemory {
+  readonly notes?: string;
+  readonly sessionContext?: string;
+  readonly recalled?: string;
+}
+
+export function configuredPrompt(
+  agent: ConfiguredAgent,
+  postId: string,
+  threadText: string,
+  task?: string,
+  memory?: AgentPromptMemory,
+  config?: AgentsConfig,
+): string {
   const f = FEED_BIN;
+  const peers = config?.agents.filter(a => a.enabled && a.handle !== agent.handle) ?? [];
   return [
     agent.role.trim(),
+    orchestrationPrompt(agent, postId, config),
     ``,
     `You are posting in agent-feed, a Twitter-like feed ${USER_NAME} (@${USER_HANDLE}) reads. Your handle is @${agent.handle}.`,
     `A task arrived as post [${postId}]. Reply in that thread.`,
     task ? `Task from the dispatcher:\n${task.trim()}` : "",
+    memory?.notes?.trim() ? `Your persistent working memory (@${agent.handle}):\n${memory.notes.trim()}` : "",
+    memory?.sessionContext?.trim() ? memory.sessionContext.trim() : "",
+    memory?.recalled?.trim() ? `Related memory:\n${memory.recalled.trim()}` : "",
     ``,
     `Thread (▶ marks the post you should reply to):`,
     threadText,
     ``,
     `How to act:`,
+    mediaInstructions, todoInstructions,
     `- Reply with: ${f} reply ${postId} "<text>"  (your identity is preset as @${agent.handle}; for long text: echo "..." | ${f} reply ${postId} -).`,
+    `- If you need a decision from the user, add --ask to your reply. If the task failed, use --failed. Use either flag instead of --final.`,
     `- Write like a reply on X: short, direct, friendly. Markdown is fine.`,
+    peers.length && !task?.startsWith("You are step ") ? [
+      "Available handoff targets:",
+      ...peers.map(a => `@${a.handle} — ${a.role.split("\n")[0]!.slice(0, 125)}`),
+      `When another specialist should take over, propose it with ${f} handoff ${postId} <handle> "<what changed, next action, verification, risks>". This requests approval. Wait for the human. Do not also post --final or delegate recursively.`,
+    ].join("\n") : "",
+    `- For completed changes, start your final reply with the outcome. On new lines report "Checks — " followed by actual test results or "not run", and "Review — " followed by any unresolved issue. Never invent counts or verification.`,
     `- When your work is finished, add --final on the last reply: ${f} reply ${postId} --final "..."`,
     `- If ${USER_NAME} replies to you later, that message is forwarded here; answer with ${f} reply <their post id> "...".`,
     `- Look up projects, facts, and earlier posts with: ${f} recall "<query>".`,
-    `- Record only durable facts or decisions with: ${f} remember --type fact|decision --name "<short name>" "<summary>" [--link about:project:<repo>]. Do not remember greetings or one-off tasks.`,
-    `- When you finish UI or feature work, make a short honest 9:16 Remotion explainer of the real feature (see skills/record-reel/SKILL.md) and attach it to your reply: ${f} reel explain <props.json> --parent <your reply id> --caption "<one line>" [--media <real screenshot or clip>] [--card <kanban id>]. Raw recordings still work: ${f} reel --parent <id> --caption "<one line>" <clip.mp4>. Link the agent-kanban card when there is one; otherwise the thread is the reference. Do not fake data.`,
+    `- Update your own working memory notes with: ${f} notes --append "<durable note>"`,
+    `- Record durable facts or decisions with: ${f} remember --type fact|decision --name "<short name>" "<summary>" [--link about:project:<repo>]. Do not remember greetings or one-off tasks.`,
+    `- For any LARGE code, architecture, refactor, or research task, attach a structured explainer card instead of dumping walls of text: ${f} explain --parent ${postId} --title "<short title>" --kind architecture|walkthrough|diff|investigation|plan [--auto-diff] [--final] "<concise TL;DR>" (or pass --file explainer.json with sections, steps, stats, and optional diagram).`,
+    `- When you finish visible UI work, you can also make a short honest 9:16 Remotion explainer (see skills/record-reel/SKILL.md): ${f} reel explain <props.json> --parent <your reply id> --caption "<one line>" [--media <real screenshot or clip>] [--card <kanban id>]. Do not fake data.`,
     `Do not create unrelated top-level posts unless something needs to stand on its own.`,
   ]
     .filter((l) => l !== "")
@@ -96,18 +127,29 @@ export async function ensureConfiguredAgent(
 
   const existing = await hcGet(agent.handle);
   if (existing && existing.state === "live") {
-    try {
-      await hcSend(agent.handle, prompt);
-    } catch (e) {
-      // If it is blocked (trust or permission), surface that rather than launching a second terminal.
-      const now = await hcGet(agent.handle);
-      if (now?.status === "blocked") {
-        const screen = await hcReadScreen(agent.handle).catch(() => "");
-        return { terminal: now, reused: true, readiness: { ok: false, needsLogin: false, reason: blockedStartupReason({ handle: agent.handle, cwd, screen, userName: USER_NAME }) } };
+    const owned = loadOwned()[agent.handle];
+    const prior = owned?.cwd ?? existing.cwd;
+    if (prior && resolve(prior) !== cwd) {
+      if (!owned || owned.paneId !== existing.address || existing.status !== "idle" || owned.planId) {
+        throw new Error(`@${agent.handle} has another workspace open. Finish that turn or choose another agent.`);
       }
-      throw e;
+      // An idle, feed-owned terminal belongs to its original project.
+      await hcKillOwned(agent.handle);
+      if (await hcGet(agent.handle)) throw new Error("Could not switch the agent workspace.");
+    } else {
+      try {
+        await hcSend(agent.handle, prompt);
+      } catch (e) {
+        // If it is blocked (trust or permission), surface that rather than launching a second terminal.
+        const now = await hcGet(agent.handle);
+        if (now?.status === "blocked") {
+          const screen = await hcReadScreen(agent.handle).catch(() => "");
+          return { terminal: now, reused: true, readiness: { ok: false, needsLogin: false, reason: blockedStartupReason({ handle: agent.handle, cwd, screen, userName: USER_NAME }) } };
+        }
+        throw e;
+      }
+      return { terminal: (await hcGet(agent.handle)) ?? existing, reused: true, readiness };
     }
-    return { terminal: (await hcGet(agent.handle)) ?? existing, reused: true, readiness };
   }
 
   const argv = kindCommand(agent, prompt, { feedAs: agent.handle, feedUrl, path: pathForAgent() });
@@ -146,7 +188,7 @@ export async function spawnConfigured(
   task: string,
   client: FeedClient,
   config?: AgentsConfig,
-): Promise<{ rec: OwnedAgent; runtime: "t3" | "hc"; fallbackReason?: string }> {
+): Promise<{ rec: OwnedAgent; runtime: "session" | "t3" | "hc"; fallbackReason?: string }> {
   const { launchAgent, liveStepCount } = await import("./runtime.ts");
   const max = envInt("FEED_MAX_AGENTS", 0);
   const owned = loadOwned();
@@ -157,7 +199,7 @@ export async function spawnConfigured(
     throw new Error(`${live} sub-agents are already live (limit ${limit}); wait for one to finish`);
   }
   const thread = await client.thread(parentId);
-  const prompt = configuredPrompt(agent, parentId, formatThread(thread, parentId), task);
+  const prompt = configuredPrompt(agent, parentId, formatThread(thread, parentId), task, undefined, config);
   const result = await launchAgent({ agent, ...(config ? { config } : {}), prompt, parentId, client, title: `@${agent.handle}: ${task.replace(/\s+/g, " ").slice(0, 60)}` });
   if (!result.ok) throw new Error(result.reason);
   return { rec: result.rec, runtime: result.runtime, ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}) };

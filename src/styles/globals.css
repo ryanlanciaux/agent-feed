@@ -147,3 +147,114 @@ dialog.post-dialog::backdrop {
     transform: scaleX(1);
   }
 }
+
+/* Post bodies: GitHub-flavored markdown, sized for a feed card. */
+.post-body > :first-child {
+  margin-top: 0;
+}
+.post-body > :last-child {
+  margin-bottom: 0;
+}
+.post-body p {
+  margin: 0;
+}
+.post-body p + p {
+  margin-top: 0.7em;
+}
+.post-body h1,
+.post-body h2,
+.post-body h3,
+.post-body h4,
+.post-body h5,
+.post-body h6 {
+  font-weight: 700;
+  line-height: 1.25;
+  margin: 0.8em 0 0.35em;
+}
+.post-body h1 { font-size: 1.25em; }
+.post-body h2 { font-size: 1.15em; }
+.post-body h3,
+.post-body h4,
+.post-body h5,
+.post-body h6 { font-size: 1em; }
+.post-body ul,
+.post-body ol {
+  margin: 0.5em 0;
+  padding-left: 1.4em;
+}
+.post-body ul {
+  list-style-type: disc;
+  list-style-position: outside;
+}
+.post-body ol {
+  list-style-type: decimal;
+  list-style-position: outside;
+}
+.post-body ul ul {
+  list-style-type: circle;
+}
+.post-body li {
+  margin: 0.15em 0;
+  display: list-item;
+}
+.post-body li > ul,
+.post-body li > ol {
+  margin: 0.15em 0;
+}
+.post-body li.post-task-item {
+  list-style: none;
+}
+.post-body blockquote {
+  margin: 0.55em 0;
+  padding-left: 0.85em;
+  border-left: 3px solid var(--border);
+  color: var(--muted-foreground);
+}
+.post-body hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 0.75em 0;
+}
+.post-body pre {
+  margin: 0.55em 0;
+  padding: 0.7em 0.85em;
+  max-width: 100%;
+  overflow-x: auto;
+  background: #16181c;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  font-family: var(--font-mono);
+  font-size: 0.8125em;
+  line-height: 1.45;
+}
+.post-body :not(pre) > code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: #16181c;
+  border: 1px solid var(--border);
+  border-radius: 0.3rem;
+  padding: 0.1em 0.35em;
+}
+.post-body .post-table {
+  margin: 0.55em 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.post-body table {
+  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+  font-size: 0.95em;
+}
+.post-body th,
+.post-body td {
+  border: 1px solid var(--border);
+  padding: 0.35em 0.6em;
+  vertical-align: top;
+}
+.post-body th {
+  font-weight: 700;
+  background: #16181c;
+}
+
+html:has(dialog.media-viewer[open]) { overflow: hidden; }

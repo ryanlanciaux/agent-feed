@@ -33,7 +33,8 @@ export function l2(v: Float32Array): Float32Array {
 }
 
 export function cosine(a: Float32Array, b: Float32Array): number {
-  const n = Math.min(a.length, b.length);
+  if (a.length !== b.length) return 0;
+  const n = a.length;
   let s = 0;
   for (let i = 0; i < n; i++) s += a[i]! * b[i]!;
   return s;
@@ -53,30 +54,27 @@ export function decodeVector(buf: Buffer | Uint8Array): Float32Array {
 
 const cacheDir = () => process.env.FEED_MODEL_CACHE ?? resolve(homedir(), ".cache/agent-feed/models");
 
-let pipelinePromise: Promise<EmbedFn> | null = null;
+let cached: { model: string; promise: Promise<EmbedFn> } | undefined;
 
-export function embedder(): EmbedFn {
-  if (process.env.FEED_SKIP_EMBED === "1") return (texts) => Promise.resolve(stubEmbed(texts));
-  return realEmbed;
+export function embedder(model = EMBED_MODEL): EmbedFn {
+  if (process.env.FEED_SKIP_EMBED === "1") return async texts => stubEmbed(texts);
+  return async texts => {
+    if (!cached || cached.model !== model) {
+      const promise = loadPipeline(model);
+      cached = { model, promise };
+      void promise.catch(() => { if (cached?.promise === promise) cached = undefined; });
+    }
+    return (await cached.promise)(texts);
+  };
 }
 
-async function realEmbed(texts: ReadonlyArray<string>): Promise<Float32Array[]> {
-  const run = await getPipeline();
-  return run(texts);
-}
-
-async function getPipeline(): Promise<EmbedFn> {
-  if (!pipelinePromise) pipelinePromise = loadPipeline();
-  return pipelinePromise;
-}
-
-async function loadPipeline(): Promise<EmbedFn> {
+async function loadPipeline(model: string): Promise<EmbedFn> {
   const dir = cacheDir();
   mkdirSync(dir, { recursive: true });
   process.env.HF_HUB_CACHE ??= dir;
   process.env.TRANSFORMERS_CACHE ??= dir;
   const { pipeline } = await import("@huggingface/transformers");
-  const extractor = await pipeline("feature-extraction", EMBED_MODEL, {
+  const extractor = await pipeline("feature-extraction", model, {
     cache_dir: dir,
     dtype: "q8",
   });
@@ -85,17 +83,14 @@ async function loadPipeline(): Promise<EmbedFn> {
     for (const text of texts) {
       const clipped = text.replace(/\s+/g, " ").slice(0, 2000) || " ";
       const result = await extractor(clipped, { pooling: "mean", normalize: true });
-      const data = Array.from(result.data as ArrayLike<number>);
-      const v = new Float32Array(EMBED_DIM);
-      for (let i = 0; i < Math.min(EMBED_DIM, data.length); i++) v[i] = Number(data[i]);
-      out.push(l2(v));
+      out.push(l2(Float32Array.from(result.data as ArrayLike<number>)));
     }
     return out;
   };
 }
 
 export function resetEmbedderForTests(): void {
-  pipelinePromise = null;
+  cached = undefined;
 }
 
 /** Used only to keep dirname() "used" if a bundler looks; cache path helper for tests. */

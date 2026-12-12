@@ -1,12 +1,23 @@
+import { controlledTurn } from "./turn-control.ts";
+import { createHash } from "node:crypto";
 import type { AgentRuntime as RuntimeName, AgentsConfig, ConfiguredAgent } from "../src/shared/agents.ts";
-import { runtimeFor } from "../src/shared/agents.ts";
+import { runtimeFor, sessionScopeFor } from "../src/shared/agents.ts";
 import type { FeedClient } from "./client.ts";
 import { resolveAgentCwd, hcSend } from "./hc.ts";
 import { FEED_BIN, loadOwned, updateOwned, type OwnedAgent, type SpawnModel } from "./herdr.ts";
 import { closeConfigured, ensureConfiguredAgent, statusFromHc, type LaunchResult } from "./launch.ts";
+import { extractMemoryFromExchange, persistDistilledMemory, rollSessionSummary } from "./memory-distill.ts";
+import { formatSessionContext, runSessionTurn, type SessionTurnResult } from "./session-driver.ts";
 import { localThreadUrl, phaseOf, T3Cli, T3Error, t3ModelSelection, type T3ShowResult } from "./t3.ts";
 
 export type { RuntimeName };
+
+/** Outcome an agent signalled with its own posts (newest first). The newest --final/--failed/--ask decides; a --failed or --ask post means the step did not finish. */
+export function signalledFailure(posted: ReadonlyArray<{ final?: boolean; attention?: string | null }>): string | null {
+  const last = posted.find((p) => p.final || p.attention === "failed" || p.attention === "ask");
+  if (!last || last.final) return null;
+  return last.attention === "ask" ? "agent needs a decision" : "agent reported failure";
+}
 
 export interface StartRequest {
   /** cwd already resolved (matched project or configured cwd). */
@@ -14,10 +25,16 @@ export interface StartRequest {
   readonly prompt: string;
   /** The post the agent was asked to reply under. */
   readonly parentId: string;
+  /** Root thread id (used for thread-scoped persistent sessions). */
+  readonly rootId?: string;
+  /** Raw user post text (used to record clean chat turns & memory distillation). */
+  readonly userText?: string;
   readonly feedUrl: string;
   readonly title: string;
+  readonly client?: FeedClient;
   readonly planId?: string;
   readonly stepIndex?: number;
+  readonly onSessionDone?: (rec: OwnedAgent, outcome: { ok: boolean; result: string; error?: string }) => Promise<void>;
 }
 
 export type StartOutcome =
@@ -222,36 +239,249 @@ export class T3Runtime implements AgentRuntime {
   }
 }
 
+export interface SessionRuntimeOpts {
+  readonly runTurn?: typeof runSessionTurn;
+  readonly timeoutMs?: number;
+  readonly log?: (...a: unknown[]) => void;
+}
+
+/**
+ * Provider-agnostic headless persistent session runtime.
+ * Works with Claude, Codex, Grok, and agy. Persists session IDs + turn history in SQLite via FeedClient
+ * so conversations survive restarts without keeping idle terminals open.
+ */
+export class SessionRuntime implements AgentRuntime {
+  readonly name = "session" as const;
+  private readonly runTurn: typeof runSessionTurn;
+  private readonly timeoutMs: number;
+  private readonly log: (...a: unknown[]) => void;
+  private readonly inflight = new Map<string, Promise<void>>();
+
+  constructor(opts: SessionRuntimeOpts = {}) {
+    this.runTurn = opts.runTurn ?? runSessionTurn;
+    this.timeoutMs = opts.timeoutMs ?? 10 * 60_000;
+    this.log = opts.log ?? (() => {});
+  }
+
+  /** Wait until all in-flight session turns complete (handy in tests & graceful shutdown). */
+  async drain(): Promise<void> {
+    await Promise.allSettled([...this.inflight.values()]);
+  }
+
+  async start(req: StartRequest): Promise<StartOutcome> {
+    let cwd: string;
+    try {
+      cwd = resolveAgentCwd(req.agent.cwd);
+    } catch (e) {
+      return { ok: false, reason: e instanceof Error ? e.message : String(e), needsLogin: false, fallbackOk: false };
+    }
+    const client = req.client;
+    const scope = sessionScopeFor(req.agent);
+    const scopeKey = scope === "agent" ? (req.agent.cwd ? "project:" + createHash("sha256").update(cwd).digest("hex").slice(0, 24) : "main") : (req.rootId ?? req.parentId);
+    let sessionId = `${req.agent.handle}:${scope}:${scopeKey}`;
+    let externalSessionId: string | null = null;
+    let promptWithContext = req.prompt;
+    let existingSummary = "";
+    if (client) {
+      try {
+        const detail = await client.resolveSession({
+          handle: req.agent.handle,
+          scope,
+          scopeKey,
+          provider: req.agent.kind,
+          model: req.agent.model.trim(),
+        });
+        sessionId = detail.session.id;
+        externalSessionId = detail.session.externalSessionId;
+        existingSummary = detail.session.summary;
+        const ctx = formatSessionContext(detail.session, detail.turns);
+        const note = await client.note(req.agent.handle).catch(() => null);
+        const prefix: string[] = [];
+        if (note?.notes?.trim() && !promptWithContext.includes(`working memory (@${req.agent.handle})`)) {
+          prefix.push(`Your persistent working memory (@${req.agent.handle}):\n${note.notes.trim()}`);
+        }
+        if (ctx && !promptWithContext.includes("Recent persistent chat history:")) {
+          prefix.push(ctx);
+        }
+        if (prefix.length) promptWithContext = `${prefix.join("\n\n")}\n\n${promptWithContext}`;
+      } catch (e) {
+        this.log(`session resolve for @${req.agent.handle} fell back to stateless:`, e instanceof Error ? e.message : e);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const rec: OwnedAgent = {
+      name: req.agent.handle,
+      herdrName: req.agent.handle,
+      paneId: "",
+      tabId: req.agent.handle,
+      workspaceId: "session",
+      parentId: req.parentId,
+      model: ownedModel(req.agent),
+      cwd,
+      createdAt: now,
+      lastActive: now,
+      runtime: "session",
+      sessionId,
+      sessionBusy: true,
+      sessionPid: process.pid,
+      feedUrl: req.feedUrl,
+      stepStartedAt: now,
+      ...(req.planId ? { planId: req.planId, stepIndex: req.stepIndex } : {}),
+    };
+    updateOwned((a) => {
+      a[req.agent.handle] = rec;
+    });
+
+    const prev = this.inflight.get(req.agent.handle) ?? Promise.resolve();
+    const job = prev
+      .catch(() => {})
+      .then(async () => {
+        const startedAt = new Date().toISOString();
+        let run: SessionTurnResult;
+        try {
+          run = await controlledTurn(req.parentId, this.runTurn, {
+            kind: req.agent.kind,
+            model: req.agent.model,
+            prompt: promptWithContext,
+            feedAs: req.agent.handle,
+            feedUrl: req.feedUrl,
+            cwd,
+            resumeId: externalSessionId,
+            timeoutMs: this.timeoutMs,
+          });
+        } catch (e) {
+          run = { ok: false, refused: false, code: 1, result: "", error: e instanceof Error ? e.message : String(e), sessionId: externalSessionId };
+        }
+
+        let postedText = "";
+        let lastPostId: string | null = null;
+        let signalled: string | null = null;
+        if (run.cancelled) {
+          if (client) await client.patchAuthor(rec.name, { status: "idle" }).catch(() => {});
+        } else if (client) {
+          const prof = await client.profile(req.agent.handle).catch(() => null);
+          const posted = (prof?.posts ?? []).filter((p) => p.createdAt >= startedAt && p.parentId === req.parentId);
+          if (posted.some(p => p.final || p.attention)) {
+            signalled = run.ok ? signalledFailure(posted) : null;
+            postedText = posted.find((p) => p.final)?.body ?? posted[0]!.body;
+            lastPostId = posted[0]!.id;
+          } else if (!run.refused) {
+            const body = run.ok && run.result.trim() ? run.result.trim() : `@${req.agent.handle} ended without a confirmed result. Check the thread before retrying.`;
+            if (!run.result.trim()) run = { ...run, ok: false };
+            if (body) {
+              const created = await client
+                .createPost(body, { as: req.agent.handle, parentId: req.parentId, ...(run.ok ? { final: true } : { attention: "failed" as const }) })
+                .catch(() => null);
+              postedText = body;
+              lastPostId = created?.id ?? null;
+            }
+          }
+
+          const userMsg = req.userText ?? req.title;
+          const catalog = await client.catalog().catch(() => []);
+          const distilled = extractMemoryFromExchange({ userText: userMsg, assistantText: postedText || run.result, catalog, postId: req.parentId });
+          const nextSummary = rollSessionSummary(existingSummary, distilled.summaryLine);
+          await client
+            .updateSession(sessionId, {
+              ...(run.sessionId !== undefined ? { externalSessionId: run.sessionId } : {}),
+              summary: nextSummary,
+              lastPostId: lastPostId ?? req.parentId,
+              turns: [
+                { role: "user", content: userMsg, postId: req.parentId },
+                ...(postedText || run.result.trim() ? [{ role: "assistant" as const, content: postedText || run.result.trim(), postId: lastPostId }] : []),
+              ],
+            })
+            .catch(() => {});
+          await persistDistilledMemory(client, req.agent.handle, distilled);
+          await client.patchAuthor(req.agent.handle, { status: run.ok ? "idle" : "offline", owned: true }).catch(() => {});
+        }
+
+        updateOwned((a) => {
+          const cur = a[req.agent.handle];
+          if (cur && cur.runtime === "session" && cur.parentId === req.parentId) {
+            a[req.agent.handle] = {
+              ...cur,
+              sessionBusy: false,
+              planId: undefined,
+              stepIndex: undefined,
+              lastActive: new Date().toISOString(),
+            };
+          }
+        });
+
+        if (req.onSessionDone && !run.cancelled) {
+          await req
+            .onSessionDone(rec, {
+              ok: run.ok && !signalled,
+              result: postedText || run.result.trim(),
+              ...(run.ok && !signalled ? {} : { error: signalled ?? (run.error || `exit ${run.code}`) }),
+            })
+            .catch((e: unknown) => this.log(`onSessionDone @${req.agent.handle}:`, e instanceof Error ? e.message : e));
+        }
+      });
+
+    this.inflight.set(req.agent.handle, job);
+    void job.finally(() => {
+      if (this.inflight.get(req.agent.handle) === job) this.inflight.delete(req.agent.handle);
+    });
+    return { ok: true, rec, reused: Boolean(externalSessionId) };
+  }
+
+  async send(rec: OwnedAgent, _message: string): Promise<OwnedAgent> {
+    return touch(rec.name, { sessionBusy: true }) ?? rec;
+  }
+
+  async close(rec: OwnedAgent, client: FeedClient, status: "done" | "offline"): Promise<void> {
+    updateOwned((a) => {
+      delete a[rec.name];
+    });
+    await client.patchAuthor(rec.name, { status, paneId: null, tabId: rec.name, owned: false }).catch(() => {});
+  }
+}
+
 export interface Runtimes {
   readonly t3: AgentRuntime;
   readonly hc: AgentRuntime;
+  readonly session?: SessionRuntime;
 }
 
 let defaultRuntimes: Runtimes | undefined;
 export function runtimes(): Runtimes {
-  defaultRuntimes ??= { t3: new T3Runtime(), hc: new HcRuntime() };
+  defaultRuntimes ??= { t3: new T3Runtime(), hc: new HcRuntime(), session: new SessionRuntime() };
   return defaultRuntimes;
 }
 
 export function runtimeOf(rec: OwnedAgent): RuntimeName {
-  return rec.runtime ?? (rec.workspaceId === "t3" ? "t3" : "hc");
+  if (rec.runtime) return rec.runtime;
+  if (rec.workspaceId === "session") return "session";
+  return rec.workspaceId === "t3" ? "t3" : "hc";
 }
 
-/** FEED_RUNTIME=t3 opts every eligible agent into T3 (agy still stays on hc). FEED_RUNTIME=hc forces hc. Otherwise agents.json and DEFAULT_RUNTIME decide. */
+/** FEED_RUNTIME=session|t3|hc overrides config (agy coerces t3 to hc). Otherwise agents.json and DEFAULT_RUNTIME decide. */
 export function selectRuntime(agent: ConfiguredAgent, config: AgentsConfig | undefined, env: NodeJS.ProcessEnv = process.env): RuntimeName {
+  if (env.FEED_RUNTIME === "session") return "session";
   if (env.FEED_RUNTIME === "hc") return "hc";
   if (env.FEED_RUNTIME === "t3") return agent.kind === "agy" ? "hc" : "t3";
   return runtimeFor(agent, config);
 }
 
-/** Steps in flight across both runtimes: T3 records with an active run, and every hc record (a live terminal). */
+/** Steps in flight across all runtimes: active T3 runs, busy headless session runs, and live hc terminals. */
 export function liveStepCount(owned: Record<string, OwnedAgent> = loadOwned()): number {
-  return Object.values(owned).filter((r) => (runtimeOf(r) === "t3" ? Boolean(r.t3RunId) : true)).length;
+  return Object.values(owned).filter((r) => {
+    const rt = runtimeOf(r);
+    if (rt === "t3") return Boolean(r.t3RunId);
+    if (rt === "session") return Boolean(r.sessionBusy);
+    return true;
+  }).length;
 }
 
 export function isBusy(rec: OwnedAgent | undefined): boolean {
   if (!rec) return false;
-  return runtimeOf(rec) === "t3" ? Boolean(rec.t3RunId) : false;
+  const rt = runtimeOf(rec);
+  if (rt === "t3") return Boolean(rec.t3RunId);
+  if (rt === "session") return Boolean(rec.sessionBusy);
+  return false;
 }
 
 export interface LaunchOpts {
@@ -259,6 +489,8 @@ export interface LaunchOpts {
   readonly config?: AgentsConfig;
   readonly prompt: string;
   readonly parentId: string;
+  readonly rootId?: string;
+  readonly userText?: string;
   readonly client: FeedClient;
   readonly title?: string;
   readonly planId?: string;
@@ -268,6 +500,7 @@ export interface LaunchOpts {
   readonly runtimes?: Runtimes;
   readonly env?: NodeJS.ProcessEnv;
   readonly log?: (...a: unknown[]) => void;
+  readonly onSessionDone?: StartRequest["onSessionDone"];
 }
 
 export type LaunchOutcome =
@@ -283,16 +516,24 @@ export async function launchAgent(o: LaunchOpts): Promise<LaunchOutcome> {
     agent: o.agent,
     prompt: o.prompt,
     parentId: o.parentId,
+    ...(o.rootId ? { rootId: o.rootId } : {}),
+    ...(o.userText ? { userText: o.userText } : {}),
     feedUrl: o.client.base,
     title: o.title ?? `@${o.agent.handle}: ${o.prompt.split("\n").find((l) => l.trim())?.slice(0, 60) ?? "task"}`,
+    client: o.client,
     ...(o.planId ? { planId: o.planId, stepIndex: o.stepIndex } : {}),
+    ...(o.onSessionDone ? { onSessionDone: o.onSessionDone } : {}),
   };
   let fallbackReason: string | undefined;
   let outcome: StartOutcome;
   let runtime: RuntimeName = wanted;
-  if (wanted === "t3") {
+  if (wanted === "session") {
+    const sr = rts.session ?? new SessionRuntime({ log });
+    outcome = await sr.start(req);
+  } else if (wanted === "t3") {
     const existing = loadOwned()[o.agent.handle];
     if (existing && runtimeOf(existing) === "t3" && existing.t3ThreadId && isBusy(existing) && !o.planId) {
+      if (existing.cwd !== resolveAgentCwd(o.agent.cwd)) return { ok: false, reason: "Agent busy in another project", needsLogin: false };
       // Same as hc reuse: a busy agent gets the new task as its next turn.
       const rec = await rts.t3.send(existing, o.prompt).catch(() => null);
       if (rec) outcome = { ok: true, rec: { ...rec, parentId: o.parentId }, reused: true };
@@ -326,6 +567,7 @@ export async function launchAgent(o: LaunchOpts): Promise<LaunchOutcome> {
   let line: string | null = null;
   if (runtime === "t3" && rec.t3Url) line = `${label}@${o.agent.handle} is ${outcome.reused ? "picking this up next" : "on it"} in T3: ${rec.t3Url}`;
   else if (fallbackReason) line = `${label}T3 was unavailable (${fallbackReason.slice(0, 160)}), so @${o.agent.handle} runs on hc instead. Attach with \`hc attach ${o.agent.handle}\`.`;
+  else if (o.label && runtime === "session") line = `${label}@${o.agent.handle} is on it (persistent session).`;
   else if (o.label) line = `${label}@${o.agent.handle} is on it (hc). Attach with \`hc attach ${o.agent.handle}\`.`;
   let stepPostId: string | undefined;
   if (line) stepPostId = await o.client.createPost(line, { as: "dispatcher", parentId: o.parentId }).then((p) => p.id).catch(() => undefined);

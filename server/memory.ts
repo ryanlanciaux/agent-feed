@@ -1,13 +1,15 @@
 import type { DatabaseSync } from "node:sqlite";
 import { newId } from "./db.ts";
-import { cosine, decodeVector, encodeVector, EMBED_DIM, EMBED_MODEL, type EmbedFn } from "./embed.ts";
+import { Intelligence } from "./intelligence.ts";
+import { cosine, decodeVector, encodeVector, type EmbedFn } from "./embed.ts";
 import { scanProjects, toCatalog, type ScannedProject } from "./seed.ts";
 import type { AgentsConfig } from "../src/shared/agents.ts";
 import { USER_HANDLE, USER_NAME } from "../src/shared/api.ts";
+import type { AgentNote } from "../src/shared/sessions.ts";
 import {
   ENTITY_TYPES,
   RELS,
-  ftsQuery,
+  ftsQuery, matchProject,
   type Entity,
   type EntityType,
   type EntityView,
@@ -36,17 +38,39 @@ CREATE TABLE IF NOT EXISTS links (
   dst TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
   PRIMARY KEY (src, rel, dst)
 );
-CREATE TABLE IF NOT EXISTS embeddings (
+CREATE TABLE IF NOT EXISTS memory_vectors (
   target_kind TEXT NOT NULL CHECK (target_kind IN ('post','entity')),
   target_id TEXT NOT NULL,
   model TEXT NOT NULL,
   dim INTEGER NOT NULL,
   vector BLOB NOT NULL,
   updated_at TEXT NOT NULL,
-  PRIMARY KEY (target_kind, target_id)
+  PRIMARY KEY (model, target_kind, target_id)
 );
+CREATE INDEX IF NOT EXISTS vector_targets ON memory_vectors(target_kind,target_id);
+CREATE TABLE IF NOT EXISTS annotations (
+  post_id TEXT NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  capability TEXT NOT NULL,
+  model TEXT NOT NULL,
+  content TEXT NOT NULL,
+  PRIMARY KEY(post_id,capability)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS annotations_fts USING fts5(id UNINDEXED, body, tokenize='porter unicode61');
+CREATE TRIGGER IF NOT EXISTS annotation_insert AFTER INSERT ON annotations BEGIN
+  DELETE FROM annotations_fts WHERE id=new.post_id;
+  INSERT INTO annotations_fts SELECT post_id,group_concat(content,' ') FROM annotations WHERE post_id=new.post_id GROUP BY post_id;
+END;
+CREATE TRIGGER IF NOT EXISTS annotation_delete AFTER DELETE ON annotations BEGIN
+  DELETE FROM annotations_fts WHERE id=old.post_id;
+  INSERT INTO annotations_fts SELECT post_id,group_concat(content,' ') FROM annotations WHERE post_id=old.post_id GROUP BY post_id;
+END;
 CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(id UNINDEXED, body, tokenize='porter unicode61');
 CREATE VIRTUAL TABLE IF NOT EXISTS entities_fts USING fts5(id UNINDEXED, name, summary, tokenize='porter unicode61');
+CREATE TABLE IF NOT EXISTS agent_notes (
+  handle TEXT PRIMARY KEY,
+  notes TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
 `;
 
 function nowIso(): string {
@@ -76,7 +100,11 @@ function rowEntity(r: Row): Entity {
 
 export class Memory {
   readonly db: DatabaseSync;
-  constructor(db: DatabaseSync) {
+  readonly engine: Intelligence;
+  indexError = "";
+  backgroundError = "";
+  constructor(db: DatabaseSync, engine = new Intelligence()) {
+    this.engine = engine;
     this.db = db;
     this.db.exec(MEMORY_SCHEMA);
     this.backfillFts();
@@ -108,7 +136,10 @@ export class Memory {
       this.db
         .prepare("UPDATE entities SET type=?, name=?, summary=?, data=?, updated_at=? WHERE id=?")
         .run(input.type, input.name, input.summary, data, now, input.id);
-      this.syncEntityFts(input.id, input.name, input.summary);
+      if (existing.name !== input.name || existing.summary !== input.summary) {
+        this.syncEntityFts(input.id, input.name, input.summary);
+        this.db.prepare("DELETE FROM memory_vectors WHERE target_kind='entity' AND target_id=?").run(input.id);
+      }
     } else {
       this.db
         .prepare("INSERT INTO entities (id, type, name, summary, data, created_at, updated_at) VALUES (?,?,?,?,?,?,?)")
@@ -126,6 +157,41 @@ export class Memory {
   indexPost(id: string, body: string): void {
     this.db.prepare("DELETE FROM posts_fts WHERE id = ?").run(id);
     this.db.prepare("INSERT INTO posts_fts(id, body) VALUES (?,?)").run(id, body);
+  }
+
+  getNote(handle: string): AgentNote {
+    const h = handle.trim().replace(/^@/, "").toLowerCase();
+    const r = this.db.prepare("SELECT handle, notes, updated_at FROM agent_notes WHERE handle = ?").get(h) as Row | undefined;
+    if (!r) return { handle: h, notes: "", updatedAt: "" };
+    return { handle: String(r.handle), notes: String(r.notes ?? ""), updatedAt: String(r.updated_at ?? "") };
+  }
+
+  listNotes(): AgentNote[] {
+    const rows = this.db.prepare("SELECT handle, notes, updated_at FROM agent_notes ORDER BY updated_at DESC").all() as Row[];
+    return rows.map((r) => ({ handle: String(r.handle), notes: String(r.notes ?? ""), updatedAt: String(r.updated_at ?? "") }));
+  }
+
+  setNote(handle: string, notes: string): AgentNote {
+    const h = handle.trim().replace(/^@/, "").toLowerCase();
+    const trimmed = notes.trim().slice(0, 8000);
+    const now = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO agent_notes (handle, notes, updated_at) VALUES (?,?,?)
+         ON CONFLICT(handle) DO UPDATE SET notes=excluded.notes, updated_at=excluded.updated_at`,
+      )
+      .run(h, trimmed, now);
+    return { handle: h, notes: trimmed, updatedAt: now };
+  }
+
+  appendNote(handle: string, line: string): AgentNote {
+    const cur = this.getNote(handle);
+    const addition = line.trim();
+    if (!addition) return cur;
+    const existingLines = cur.notes ? cur.notes.split("\n") : [];
+    if (existingLines.some((l) => l.trim().toLowerCase() === addition.toLowerCase())) return cur;
+    const merged = [...existingLines, addition].join("\n").slice(-8000);
+    return this.setNote(handle, merged);
   }
 
   entity(id: string): Entity | null {
@@ -186,7 +252,7 @@ export class Memory {
       type: req.type,
       name: req.name.trim(),
       summary: req.summary.trim(),
-      data: { source: "remember" },
+      data: { source: "remember", ...(req.sourcePostId ? { sourcePostId: req.sourcePostId } : {}) },
     });
     for (const link of req.links ?? []) {
       const other = this.resolveEntityRef(link.entity);
@@ -254,11 +320,12 @@ export class Memory {
   }
 
   pendingEmbeddings(limit = 8): Array<{ kind: "post" | "entity"; id: string; text: string }> {
-    const model = EMBED_MODEL;
+    const model = this.indexKey;
+    if (model === "off") return [];
     const posts = this.db
       .prepare(
         `SELECT p.id, p.body AS text FROM posts p
-         LEFT JOIN embeddings e ON e.target_kind = 'post' AND e.target_id = p.id AND e.model = ?
+         LEFT JOIN memory_vectors e ON e.target_kind = 'post' AND e.target_id = p.id AND e.model = ?
          WHERE e.target_id IS NULL ORDER BY p.id DESC LIMIT ?`,
       )
       .all(model, limit) as Row[];
@@ -269,7 +336,7 @@ export class Memory {
         : (this.db
             .prepare(
               `SELECT x.id, (x.name || ' ' || x.summary) AS text FROM entities x
-               LEFT JOIN embeddings e ON e.target_kind = 'entity' AND e.target_id = x.id AND e.model = ?
+               LEFT JOIN memory_vectors e ON e.target_kind = 'entity' AND e.target_id = x.id AND e.model = ?
                WHERE e.target_id IS NULL ORDER BY x.updated_at DESC LIMIT ?`,
             )
             .all(model, room) as Row[]);
@@ -279,115 +346,133 @@ export class Memory {
     ];
   }
 
+  get indexKey() { return this.engine.version("embeddings"); }
+
+  indexStatus() {
+    const row = this.db.prepare("SELECT count(*) AS n, max(dim) AS dim FROM memory_vectors WHERE model=?").get(this.indexKey)!;
+    const total = Number(this.db.prepare("SELECT (SELECT count(*) FROM posts)+(SELECT count(*) FROM entities) AS n").get()!.n);
+    const indexed = Number(row.n);
+    return { dimensions: Number(row.dim ?? 0), indexed, pending: this.indexKey === "off" ? 0 : Math.max(0, total - indexed), error: this.indexError };
+  }
+
   putEmbedding(kind: "post" | "entity", id: string, vector: Float32Array): void {
-    this.db
-      .prepare(
-        "INSERT OR REPLACE INTO embeddings (target_kind, target_id, model, dim, vector, updated_at) VALUES (?,?,?,?,?,?)",
-      )
-      .run(kind, id, EMBED_MODEL, vector.length || EMBED_DIM, encodeVector(vector), nowIso());
+    this.db.prepare("INSERT OR REPLACE INTO memory_vectors (target_kind,target_id,model,dim,vector,updated_at) VALUES (?,?,?,?,?,?)")
+      .run(kind, id, this.indexKey, vector.length, encodeVector(vector), nowIso());
   }
 
-  embedPending(embed: EmbedFn, limit = 8): Promise<number> {
+  async embedPending(embed: EmbedFn, limit = 8): Promise<number> {
+    const version = this.indexKey;
     const pending = this.pendingEmbeddings(limit);
-    if (!pending.length) return Promise.resolve(0);
-    return embed(pending.map((p) => p.text)).then((vecs) => {
-      for (let i = 0; i < pending.length; i++) {
-        const item = pending[i]!;
-        const v = vecs[i];
-        if (v) this.putEmbedding(item.kind, item.id, v);
-      }
-      return pending.length;
-    });
-  }
-
-  recall(query: string, n = 8, embed?: EmbedFn): RecallHit[] {
-    const limit = Math.max(1, Math.min(30, n));
-    const byId = new Map<string, RecallHit>();
-    const bump = (hit: RecallHit, weight: number) => {
-      const key = `${hit.kind}:${hit.id}`;
-      const prev = byId.get(key);
-      if (!prev) byId.set(key, { ...hit, score: hit.score * weight });
-      else byId.set(key, { ...prev, score: prev.score + hit.score * weight, snippet: prev.snippet || hit.snippet });
-    };
-
-    const match = ftsQuery(query);
-    if (match) {
-      const postHits = this.safeFts(
-        `SELECT id, bm25(posts_fts) AS rank, snippet(posts_fts, 1, '', '', '…', 16) AS snip FROM posts_fts WHERE posts_fts MATCH ? ORDER BY rank LIMIT ?`,
-        match,
-        limit * 2,
-      );
-      postHits.forEach((h, i) => bump({ kind: "post", id: h.id, score: 1 / (60 + i), snippet: h.snip }, 1));
-      const entHits = this.safeFts(
-        `SELECT id, bm25(entities_fts) AS rank, snippet(entities_fts, 0, '', '', '…', 8) || ' ' || snippet(entities_fts, 1, '', '', '…', 12) AS snip FROM entities_fts WHERE entities_fts MATCH ? ORDER BY rank LIMIT ?`,
-        match,
-        limit * 2,
-      );
-      entHits.forEach((h, i) => bump({ kind: "entity", id: h.id, score: 1 / (60 + i), snippet: h.snip.trim() }, 1));
+    if (!pending.length) return 0;
+    const vectors = await embed(pending.map(p => p.text));
+    if (version !== this.indexKey || !this.db.isOpen) return 0;
+    const dim = vectors[0]?.length;
+    if (!dim || vectors.length !== pending.length || vectors.some(v => v.length !== dim || !v.every(Number.isFinite))) {
+      throw new Error("Invalid embedding batch");
     }
-
-    const qvec = embed ? undefined : null;
-    void qvec;
-    // Semantic scores are filled by recallSemantic when an embed fn is provided (sync path uses stub).
-    return this.finalizeRecall(query, byId, limit, embed);
-  }
-
-  private finalizeRecall(query: string, byId: Map<string, RecallHit>, limit: number, embed?: EmbedFn): RecallHit[] {
-    const finish = (map: Map<string, RecallHit>): RecallHit[] => {
-      const hits = [...map.values()].map((h) => this.decorate(h)).sort((a, b) => b.score - a.score);
-      return hits.slice(0, limit);
-    };
-    if (!embed) return finish(byId);
-    const text = query.replace(/\s+/g, " ").slice(0, 2000);
-    // embed is async; callers that need semantic should use recallAsync.
-    void text;
-    return finish(byId);
-  }
-
-  async recallAsync(query: string, n = 8, embed: EmbedFn): Promise<RecallHit[]> {
-    const limit = Math.max(1, Math.min(30, n));
-    const lexical = this.recall(query, limit * 2);
-    const byId = new Map(lexical.map((h) => [`${h.kind}:${h.id}`, { ...h }]));
+    this.db.exec("BEGIN");
     try {
-      const [qvec] = await embed([query]);
-      if (qvec) this.addSemantic(byId, qvec, limit);
+      // A model tag may have been repointed to different weights.
+      this.db.prepare("DELETE FROM memory_vectors WHERE model=? AND dim<>?").run(version, dim);
+      for (const [i, item] of pending.entries()) {
+        if (item.kind === "entity") {
+          const current = this.entity(item.id);
+          if (!current || current.name + " " + current.summary !== item.text) continue;
+        }
+        this.putEmbedding(item.kind, item.id, vectors[i]!);
+      }
+      this.db.exec("COMMIT");
     } catch (e) {
-      console.error("[memory] embed recall failed:", e instanceof Error ? e.message : e);
+      this.db.exec("ROLLBACK");
+      throw e;
     }
-    return [...byId.values()].map((h) => this.decorate(h)).sort((a, b) => b.score - a.score).slice(0, limit);
+    this.indexError = "";
+    return pending.length;
   }
 
-  /** Sync recall that also applies stub or provided embeddings. For tests. */
+  recall(query: string, n = 8): RecallHit[] {
+    return this.rank(query, n);
+  }
+
+  async recallAsync(query: string, n: number, embed: EmbedFn): Promise<RecallHit[]> {
+    const key = this.indexKey;
+    if (key === "off" || !this.engine.preferences.retrieval.semantic) return this.rank(query, n);
+    let vector: Float32Array | undefined;
+    try {
+      [vector] = await embed([query]);
+    } catch {
+      // Search remains usable during outages and model downloads.
+      this.indexError = "Semantic search unavailable. Using keyword search.";
+    }
+    return this.rank(query, n, key === this.indexKey ? vector : undefined);
+  }
+
   recallHybrid(query: string, n: number, embedSync: (texts: ReadonlyArray<string>) => Float32Array[]): RecallHit[] {
-    const limit = Math.max(1, Math.min(30, n));
-    const lexical = this.recall(query, limit * 2);
-    const byId = new Map(lexical.map((h) => [`${h.kind}:${h.id}`, { ...h }]));
-    const [qvec] = embedSync([query]);
-    if (qvec) this.addSemantic(byId, qvec, limit);
-    return [...byId.values()].map((h) => this.decorate(h)).sort((a, b) => b.score - a.score).slice(0, limit);
+    return this.rank(query, n, embedSync([query])[0]);
   }
 
-  private addSemantic(byId: Map<string, RecallHit>, qvec: Float32Array, limit: number): void {
-    const rows = this.db
-      .prepare("SELECT target_kind, target_id, vector FROM embeddings WHERE model = ?")
-      .all(EMBED_MODEL) as Row[];
-    const scored: Array<{ kind: "post" | "entity"; id: string; score: number }> = [];
-    for (const r of rows) {
-      const raw = r.vector;
-      if (!raw) continue;
-      const vec = decodeVector(raw as Buffer);
-      const score = cosine(qvec, vec);
-      if (score < 0.15) continue;
-      scored.push({ kind: r.target_kind as "post" | "entity", id: String(r.target_id), score });
+  private rank(query: string, n: number, vector?: Float32Array) {
+    const limit = Number.isFinite(n) ? Math.max(1, Math.min(30, Math.floor(n))) : 8;
+    const w = this.engine.preferences.retrieval;
+    const byId = new Map<string, RecallHit>();
+    const bump = (kind: RecallHit["kind"], id: string, score: number, snippet = "") => {
+      if (!(score > 0)) return;
+      const key = kind + ":" + id;
+      const old = byId.get(key);
+      byId.set(key, { kind, id, score: score + (old?.score ?? 0), snippet: old?.snippet || snippet });
+    };
+    const hasVectors = vector?.length && this.db.prepare("SELECT 1 FROM memory_vectors WHERE model=? AND dim=? LIMIT 1")
+      .get(this.indexKey, vector.length);
+    if (vector && hasVectors && w.semantic) {
+      const rows = this.db.prepare("SELECT target_kind,target_id,vector FROM memory_vectors WHERE model=? AND dim=?").iterate(this.indexKey, vector.length);
+      const scored = [];
+      for (const row of rows) {
+        const score = cosine(vector, decodeVector(row.vector as Buffer));
+        if (score >= 0.15) scored.push({ kind: row.target_kind as RecallHit["kind"], id: String(row.target_id), score });
+      }
+      scored.sort((a,b) => b.score - a.score).slice(0, limit * 3).forEach(s => bump(s.kind, s.id, w.semantic * s.score));
     }
-    scored.sort((a, b) => b.score - a.score);
-    scored.slice(0, limit * 3).forEach((s, i) => {
-      const key = `${s.kind}:${s.id}`;
-      const rrf = 1 / (60 + i);
-      const prev = byId.get(key);
-      if (!prev) byId.set(key, { kind: s.kind, id: s.id, score: rrf + s.score * 0.2, snippet: "" });
-      else byId.set(key, { ...prev, score: prev.score + rrf + s.score * 0.2 });
-    });
+    const match = ftsQuery(query);
+    const lexical = w.keyword || (!hasVectors ? 1 : 0);
+    if (match && lexical) {
+      const posts = this.safeFts("SELECT id, snippet(posts_fts,1,'','','…',16) AS snip FROM posts_fts WHERE posts_fts MATCH ? ORDER BY rank LIMIT ?", match, limit * 2);
+      const entities = this.safeFts("SELECT id, snippet(entities_fts,-1,'','','…',16) AS snip FROM entities_fts WHERE entities_fts MATCH ? ORDER BY rank LIMIT ?", match, limit * 2);
+      posts.forEach((h,i) => bump("post", h.id, lexical / (1 + i / 8), h.snip));
+      entities.forEach((h,i) => bump("entity", h.id, lexical / (1 + i / 8), h.snip));
+      for (const h of this.safeFts("SELECT id, '' AS snip FROM annotations_fts WHERE annotations_fts MATCH ? ORDER BY rank LIMIT ?", match, limit)) {
+        bump("post", h.id, lexical * 0.75);
+      }
+    }
+    const project = matchProject(query, this.catalog());
+    if (w.relationships) {
+      const related = this.db.prepare("SELECT dst AS id FROM links WHERE src=? UNION SELECT src AS id FROM links WHERE dst=? LIMIT 24");
+      // One hop only. A popular project must not recursively flood the results.
+      for (const hit of [...byId.values()]) {
+        if (hit.kind !== "entity") continue;
+        const boost = w.relationships * Math.min(1, hit.score / Math.max(1, lexical, w.semantic));
+        for (const row of related.all(hit.id, hit.id)) {
+          const id = String(row.id);
+          const k = "entity:" + id;
+          if (!byId.has(k)) bump("entity", id, boost);
+          else if (hit.id === project?.id) bump("entity", id, boost);
+        }
+      }
+    }
+    const post = this.db.prepare("SELECT p.created_at, root.body FROM posts p JOIN posts root ON root.id=p.root_id WHERE p.id=?");
+    const catalog = project ? [project] : [];
+    for (const hit of [...byId.values()]) {
+      if (hit.kind !== "entity") continue;
+      const source = this.entity(hit.id)?.data.sourcePostId;
+      if (typeof source === "string" && w.relationships) bump("post", source, Math.min(hit.score, w.relationships));
+    }
+    return [...byId.values()].map(hit => {
+      const row = hit.kind === "post" ? post.get(hit.id) : undefined;
+      const stamp = row?.created_at ?? this.entity(hit.id)?.updatedAt;
+      const age = stamp ? Math.max(0, Date.now() - Date.parse(String(stamp))) : Infinity;
+      const projectHit = project && (hit.id === project.id || (row && matchProject(String(row.body), catalog)));
+      const score = hit.score + w.recency / (1 + age / 2_592_000_000) + (projectHit ? w.projectRelevance : 0);
+      return { ...hit, score };
+    }).sort((a,b) => b.score - a.score).slice(0, limit).map(h => this.decorate(h));
   }
 
   private decorate(hit: RecallHit): RecallHit {
@@ -425,11 +510,12 @@ export class Memory {
 
   counts(): { entities: number; links: number; embeddings: number; pending: number } {
     const n = (sql: string) => Number((this.db.prepare(sql).get() as Row).c);
+    const index = this.indexStatus();
     return {
       entities: n("SELECT COUNT(*) AS c FROM entities"),
       links: n("SELECT COUNT(*) AS c FROM links"),
-      embeddings: n("SELECT COUNT(*) AS c FROM embeddings"),
-      pending: this.pendingEmbeddings(1000).length,
+      embeddings: index.indexed,
+      pending: index.pending,
     };
   }
 }

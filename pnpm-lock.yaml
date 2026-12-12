@@ -44,6 +44,9 @@ importers:
       react-dom:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
+      reladraw:
+        specifier: 0.8.0
+        version: 0.8.0
       remotion:
         specifier: ^4.0.548
         version: 4.0.548(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -2109,6 +2112,11 @@ packages:
   redis@6.4.0:
     resolution: {integrity: sha512-8Xk9zRovBNDzIO3xRi036QFgijIZKeIPjQJ5VhgxV8nxkxDP5GlE5se71G1I4TnUTojbCtmfKzXpioxlDhHJvg==}
     engines: {node: '>= 20.0.0'}
+
+  reladraw@0.8.0:
+    resolution: {integrity: sha512-YkJ8fHX1iZEeWyfPjqOvjU86gYqvibzLdnvgDYkASPvQ3rNiznRhGjTWK8wJUTSAX237O9hZlcbQEIrF0hp6BA==}
+    engines: {node: '>=18'}
+    hasBin: true
 
   remotion@4.0.548:
     resolution: {integrity: sha512-m2nLnpo8cr/L74og353dJfGwhKW/eopo3b36fJFQ3GEJztnMFxa3CwOP++zJxx8KsfEnp0HOb7Jivxwx66iC0g==}
@@ -4321,6 +4329,8 @@ snapshots:
     transitivePeerDependencies:
       - '@node-rs/xxhash'
       - '@opentelemetry/api'
+
+  reladraw@0.8.0: {}
 
   remotion@4.0.548(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:

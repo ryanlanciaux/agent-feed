@@ -1,4 +1,7 @@
 // Wire contract between server/, bin/feed, dispatcher/ and the UI. Type-only so Node can strip it.
+import type { Explainer } from "./explainer.ts";
+
+export type { Explainer };
 
 export type AuthorKind = "user" | "agent";
 
@@ -42,7 +45,10 @@ export interface Post {
   readonly replyCount: number;
   readonly author: Author;
   readonly parentAuthorHandle: string | null;
+  readonly choices?: readonly string[];
+  readonly blocks?: ReadonlyArray<import("./blocks.ts").ReplyBlock>;
   readonly media?: ReadonlyArray<Media>;
+  readonly explainer?: Explainer;
 }
 
 export interface ThreadNode {
@@ -79,10 +85,18 @@ export interface CreatePostRequest {
 export type FeedEvent =
   | { readonly type: "post.created"; readonly post: Post }
   | { readonly type: "notification.created"; readonly notification: Notification; readonly unread: number }
+  | { readonly type: "notifications.preference"; readonly mode: string }
   | { readonly type: "notifications.read"; readonly unread: number }
   | { readonly type: "author.updated"; readonly author: Author }
+  | { readonly type: "saved.updated" }
+  | { readonly type: "todos.updated" }
+  | { readonly type: "activity.updated" }
   | { readonly type: "agents.updated" }
-  | { readonly type: "reel.seen"; readonly mediaId: string };
+  | { readonly type: "reel.seen"; readonly mediaId: string }
+  | { readonly type: "sessions.updated" }
+  | { readonly type: "routines.updated" }
+  | { readonly type: "routine.trigger"; readonly routineId: string }
+  | { readonly type: "memory.updated" };
 
 export { USER_HANDLE, USER_NAME } from "./user.ts";
 
@@ -97,13 +111,24 @@ export const ApiPaths = {
   events: "/api/events",
   agents: "/api/agents",
   agent: (handle: string) => `/api/agents/${handle}`,
+  models: "/api/models",
   memory: "/api/memory",
+  memoryNotes: "/api/memory/notes",
+  memoryNote: (handle: string) => `/api/memory/notes/${handle}`,
   recall: "/api/recall",
   remember: "/api/remember",
   entity: (id: string) => `/api/entities/${id}`,
   reels: "/api/reels?limit=200",
   reelSeen: (mediaId: string) => `/api/reels/${mediaId}/seen`,
   media: (id: string) => `/api/media/${id}`,
+  sessions: "/api/sessions",
+  session: (id: string) => `/api/sessions/${id}`,
+  sessionReset: (id: string) => `/api/sessions/${id}/reset`,
+  routines: "/api/routines",
+  routine: (id: string) => `/api/routines/${id}`,
+  routineRun: (id: string) => `/api/routines/${id}/run`,
+  explainers: "/api/explainers",
+  explainer: (id: string) => `/api/explainers/${id}`,
 } as const;
 
 // GET  /api/feed?before=<iso>&limit=50   -> { posts: Post[] }         top-level posts (parentId null), newest first

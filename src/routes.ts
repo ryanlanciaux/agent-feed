@@ -10,6 +10,9 @@ export const AppRoute = Route.union({
   Profile: Route.make("/u/:handle", { params: { handle: Segment } }),
   AgentsSettings: Route.make("/settings/agents"),
   Memory: Route.make("/memory"),
+  Routines: Route.make("/routines"),
+  Saved: Route.make("/saved"),
+  Walkthroughs: Route.make("/walkthroughs"),
   Reels: Route.make("/reels"),
   NotFound: Route.make("/*"),
 });
@@ -21,4 +24,7 @@ export const postHref = (id: string): string => AppRoute.print(AppRoute.Post({ p
 export const profileHref = (handle: string): string => AppRoute.print(AppRoute.Profile({ params: { handle } }));
 export const agentsSettingsHref = AppRoute.print(AppRoute.AgentsSettings());
 export const memoryHref = AppRoute.print(AppRoute.Memory());
+export const routinesHref = AppRoute.print(AppRoute.Routines());
+export const savedHref = AppRoute.print(AppRoute.Saved());
+export const walkthroughsHref = AppRoute.print(AppRoute.Walkthroughs());
 export const reelsHref = AppRoute.print(AppRoute.Reels());

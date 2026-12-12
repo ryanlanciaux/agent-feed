@@ -1,0 +1,58 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AddressInfo } from "node:net";
+import { FeedDb } from "./db.ts";
+import { Memory } from "./memory.ts";
+import { Intelligence } from "./intelligence.ts";
+import { annotate, pendingAnnotations } from "./annotations.ts";
+import { createFeedApp } from "./app.ts";
+
+test("search hints backfill completed replies, quote only source text and discard stale generations", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "hints-"));
+  const db = new FeedDb(":memory:");
+  t.after(() => { db.close(); rmSync(dir, { recursive: true }); });
+  const engine = new Intelligence(join(dir, "settings.json"));
+  const memory = new Memory(db.db, engine);
+  const root = db.createPost({ body: "Please implement sign in." }).post;
+  const reply = db.createPost({ parentId: root.id, as: "scout", body: "Enabled passkeys.", final: true }).post;
+  assert.equal(pendingAnnotations(memory), 0);
+  const choice = { provider: "local", model: "example" };
+  const initial = engine.preferences;
+  engine.save({ ...initial, intelligence: { ...initial.intelligence, extraction: choice, summaries: choice } });
+  assert.equal(pendingAnnotations(memory), 2);
+  engine.generate = async cap => JSON.stringify({ items: cap === "extraction" ? ["Enabled passkeys", "Fabricated"] : ["Passwordless authentication"] });
+  await annotate(memory, "extraction");
+  const stale = annotate(memory, "summaries");
+  engine.save(initial);
+  await stale;
+  assert.deepEqual(db.db.prepare("SELECT content FROM annotations").all().map(a => a.content), ["Enabled passkeys"]);
+  engine.save({ ...initial, intelligence: { ...initial.intelligence, extraction: choice, summaries: choice } });
+  await annotate(memory, "summaries");
+  assert.equal(pendingAnnotations(memory), 0);
+  assert.equal(memory.recall("passwordless")[0]?.id, reply.id);
+  assert.equal(memory.recall("fabricated").length, 0);
+});
+
+test("settings API persists choices, refuses worker edits and tests with synthetic text", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "models-"));
+  const file = join(dir, "prefs.json");
+  const app = createFeedApp({ dbPath: ":memory:", intelligencePath: file });
+  t.after(async () => { await app.close(); rmSync(dir, { recursive: true }); });
+  await new Promise<void>(r => app.server.listen(0, "127.0.0.1", r));
+  const url = "http://127.0.0.1:" + (app.server.address() as AddressInfo).port + "/api/intelligence";
+  const { preferences, providers } = await (await fetch(url)).json();
+  assert.ok(providers.every((p: object) => !("baseUrl" in p)));
+  preferences.retrieval.recency = 17;
+  preferences.intelligence.synthesis = { provider: "local", model: "example" };
+  const put = { method: "PUT", body: JSON.stringify(preferences) };
+  assert.equal((await fetch(url, { ...put, headers: { "x-feed-worker": "1" } })).status, 403);
+  assert.equal((await fetch(url, put)).status, 200);
+  assert.equal(new Intelligence(file).preferences.retrieval.recency, 17);
+  const generate = t.mock.method(Intelligence.prototype, "generate", async () => '{"ok":true}');
+  const response = await fetch(url + "/test", { method: "POST", body: JSON.stringify({ preferences, capability: "synthesis" }) });
+  assert.equal(response.status, 200);
+  assert.equal(generate.mock.calls[0]?.arguments[2], "Test");
+});
