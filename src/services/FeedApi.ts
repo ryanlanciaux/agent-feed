@@ -63,14 +63,14 @@ const NoteResponse = Schema.Struct({ note: AgentNote });
 const SessionResponse = Schema.Struct({ session: AgentSession });
 const RoutineResponse = Schema.Struct({ routine: Routine });
 
-const request = <S extends Schema.Top & { readonly DecodingServices: never }>(
+const makeRequest = (base: string) => <S extends Schema.Top & { readonly DecodingServices: never }>(
   schema: S,
   path: string,
   init?: { readonly method: "POST" | "PUT" | "PATCH" | "DELETE"; readonly body?: unknown },
 ): Effect.Effect<S["Type"], FeedError> =>
   Effect.tryPromise({
     try: async (signal) => {
-      const response = await fetch(path, {
+      const response = await fetch(`${base}${path}`, {
         signal,
         ...(init === undefined
           ? {}
@@ -101,9 +101,11 @@ const request = <S extends Schema.Top & { readonly DecodingServices: never }>(
   );
 
 export class FeedApi extends Context.Service<FeedApi, FeedApiShape>()("agent-feed/FeedApi") {
-  static readonly layerHttp = Layer.succeed(
-    FeedApi,
-    FeedApi.of({
+  static readonly layerHttpAt = (baseUrl: string) => {
+    const request = makeRequest(baseUrl.replace(/\/+$/, ""));
+    return Layer.succeed(
+      FeedApi,
+      FeedApi.of({
       feed: request(FeedRows, "/api/activity"),
       pool: request(PoolStatus, "/api/pool"),
       steerWorker: (id, rootId, owner, note) => request(Schema.Struct({ status: Schema.String }), `/api/workers/${encodeURIComponent(id)}/steer`, {
@@ -161,5 +163,7 @@ export class FeedApi extends Context.Service<FeedApi, FeedApiShape>()("agent-fee
       markReelSeen: (mediaId) =>
         request(Schema.Struct({ seen: Schema.Boolean }), ApiPaths.reelSeen(encodeURIComponent(mediaId)), { method: "POST" }).pipe(Effect.asVoid),
     }),
-  );
+    );
+  };
+  static readonly layerHttp = FeedApi.layerHttpAt("");
 }

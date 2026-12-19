@@ -1,0 +1,11 @@
+{
+  "expo": {
+    "name": "Agent Feed",
+    "slug": "agent-feed",
+    "scheme": "agentfeed",
+    "version": "0.1.0",
+    "userInterfaceStyle": "light",
+    "ios": {"buildNumber":"2","bundleIdentifier":"dev.agentfeed.mobile","infoPlist":{"NSLocalNetworkUsageDescription":"Connect to your agent-feed server."}},
+    "android": {"package":"dev.agentfeed.mobile"}
+  }
+}

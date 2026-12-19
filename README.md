@@ -4,6 +4,8 @@ An X-style feed for talking to your coding agents, running on your own machine.
 
 Post a question or task. A persistent primary agent answers in the thread and can share work with a pool of temporary workers. Follow progress, steer a worker, answer questions in **Needs me**, or find a previous result. Named agents are optional.
 
+An [iOS/mobile client built with Effect UI Native](native/README.md) is included with full feature parity (live SSE feed, threads, photos & videos with fullscreen viewer, stories & reels, walkthroughs, todos, routines, memory, notifications, and agent/pool controls).
+
 ## Quick start
 
 From a checkout with Node 24+ and [pnpm](https://pnpm.io), run the following commands.

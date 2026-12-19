@@ -1,0 +1,10 @@
+{
+  "name":"agent-feed-native","private":true,"version":"0.1.0","type":"module","main":"main.ts",
+  "scripts":{"start":"expo start","ios":"expo run:ios","android":"expo run:android","check":"tsc -p tsconfig.check.json --noEmit","test":"node --test *.test.ts"},
+  "dependencies":{
+    "@effect/ui":"https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c82",
+    "@effect/ui-native":"https://pkg.pr.new/Effect-TS/ui/@effect/ui-native@9a74c82",
+    "effect":"4.1.6","expo":"58.1.3","react":"19.3.0","react-native":"0.88.1"
+  },
+  "devDependencies":{"typescript":"~6.0.3","vite":"^8.3.6","@types/node":"^22","@types/react":"^19"}
+}

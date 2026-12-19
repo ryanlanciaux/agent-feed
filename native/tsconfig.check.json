@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "effect": ["./node_modules/effect/dist/index.d.ts"],
+      "effect/*": ["./node_modules/effect/dist/*"],
+      "@effect/ui": ["./node_modules/@effect/ui/dist/index.d.ts"],
+      "@effect/ui/*": ["./node_modules/@effect/ui/dist/*"]
+    }
+  }
+}
